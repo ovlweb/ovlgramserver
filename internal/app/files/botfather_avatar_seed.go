@@ -42,7 +42,7 @@ func (s *Service) SeedBotFatherAvatar(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	wrote := true
-	photo, ok, err := s.activateSeedBotAvatar(ctx, domain.BotFatherUserID, photoID)
+	photo, ok, err := s.setSeedBotAvatar(ctx, domain.BotFatherUserID, photoID, int(time.Now().Unix()))
 	if err != nil {
 		return false, err
 	}
@@ -51,4 +51,17 @@ func (s *Service) SeedBotFatherAvatar(ctx context.Context) (bool, error) {
 	}
 	domain.SetBotFatherAvatar(photo.DCID, domain.StrippedFromSizes(photo.Sizes))
 	return wrote, nil
+}
+
+// Keep the bundled media available for older messages while leaving a custom
+// current avatar selected by the operator in place.
+func (s *Service) setSeedBotAvatar(ctx context.Context, botID, photoID int64, date int) (domain.Photo, bool, error) {
+	current, exists, err := s.CurrentProfilePhoto(ctx, domain.PeerTypeUser, botID)
+	if err != nil {
+		return domain.Photo{}, false, err
+	}
+	if exists && current.ID != photoID {
+		return s.media.GetPhoto(ctx, photoID)
+	}
+	return s.SetCurrentProfilePhoto(ctx, domain.PeerTypeUser, botID, photoID, date)
 }

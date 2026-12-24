@@ -27,9 +27,6 @@ const (
 	SampleInterval = time.Minute
 	// rollupInterval is how often today's and yesterday's counts are recomputed.
 	rollupInterval = 5 * time.Minute
-	// onlineWindow matches the Overview's "Online now": seen in the last 5 minutes
-	// (the server's own userOnlineTTL).
-	onlineWindow = 5 * time.Minute
 )
 
 // clientExpr and osExpr classify an authorization row (alias a) for
@@ -40,14 +37,16 @@ const (
 // "13.2 (10000)" build suffix the Android rule below also looks for.
 const (
 	clientExpr = `CASE
-  WHEN a.platform = 'ios' THEN 'ios'
-  WHEN a.platform = 'android' OR a.app_version LIKE '%(%' THEN 'android'
-  WHEN a.platform = 'tdesktop' OR a.app_version ~ ' (x64|x86|arm64)$' THEN 'desktop'
+  WHEN a.platform = 'android' THEN 'android'
+  WHEN a.platform = 'tdesktop' THEN 'desktop'
   WHEN a.platform IN ('tweb', 'web', 'webk', 'weba') THEN 'web'
+  WHEN a.platform = 'ios' THEN 'ios'
+  WHEN a.app_version LIKE '%(%' THEN 'android'
+  WHEN a.app_version ~ ' (x64|x86|arm64)$' THEN 'desktop'
   ELSE 'other' END`
 	osExpr = `CASE
   WHEN a.platform = 'ios' THEN 'ios'
-  WHEN a.platform = 'android' OR a.app_version LIKE '%(%' THEN 'android'
+  WHEN a.platform = 'android' OR (COALESCE(a.platform, '') NOT IN ('tdesktop', 'tweb', 'web', 'webk', 'weba') AND a.app_version LIKE '%(%') THEN 'android'
   WHEN a.system_version IN ('iPhone', 'iPad', 'iPod') OR a.system_version ILIKE 'ios%' OR a.device_model ~ '\((iPhone|iPad|iPod)' THEN 'ios'
   WHEN a.device_model ~ 'Android' THEN 'android'
   WHEN a.system_version ILIKE 'windows%' OR a.system_version = 'Win32' OR a.device_model ~ '\(Windows' THEN 'windows'
@@ -135,9 +134,9 @@ func (c *Collector) sample(ctx context.Context, now time.Time) error {
 	if err := c.pool.QueryRow(ctx, `
 SELECT count(*)
 FROM users
-WHERE NOT is_bot
+WHERE NOT is_bot AND deleted_at IS NULL
   AND id <> ALL($1::bigint[])
-  AND last_seen_at > $2`, c.systemIDs, now.Add(-onlineWindow).Unix()).Scan(&online); err != nil {
+  AND last_seen_at > $2`, c.systemIDs, now.Add(-domain.UserOnlineTTL).Unix()).Scan(&online); err != nil {
 		return fmt.Errorf("count online: %w", err)
 	}
 	today := dayStart(now)

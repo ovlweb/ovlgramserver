@@ -343,7 +343,8 @@ type PublishStarGiftCollectiblesRequest struct {
 
 func collectibleAttrPresent(attrs []domain.StarGiftCollectibleAttribute, id int64) bool {
 	for _, attr := range attrs {
-		if attr.ID == id {
+		if attr.ID == id && !attr.Crafted &&
+			(attr.RarityPermille > 0 || (attr.RarityKind != "" && attr.RarityKind != domain.StarGiftRarityPermille)) {
 			return true
 		}
 	}
@@ -549,6 +550,7 @@ func (s *Service) GiveStarGift(ctx context.Context, req GiveStarGiftRequest) (Co
 			HideName:            req.HideName,
 			Message:             req.Message,
 			Upgrade:             req.Upgrade,
+			Date:                int(s.now().Unix()),
 			CommandKey:          "admin-gift:" + req.CommandID,
 			ModelAttributeID:    req.ModelAttributeID,
 			PatternAttributeID:  req.PatternAttributeID,

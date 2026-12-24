@@ -1737,6 +1737,17 @@ func disableDefaultConfigFile(t *testing.T) {
 	t.Setenv("TELESRV_CONFIG", "")
 }
 
+func TestLoadInvalidSponsoredURLDoesNotBlockStartup(t *testing.T) {
+	disableDefaultConfigFile(t)
+	t.Setenv("TELESRV_AD_CHANNEL_ID", "1")
+	t.Setenv("TELESRV_AD_URL", "https;//example.test")
+	t.Setenv("TELESRV_AD_CAMPAIGNS", `[{"title":"New","text":"Article","url":"https://example.test/article","placement":"channel"}]`)
+	cfg, err := Load()
+	if err != nil || cfg.Promotion.AdChannelID != 0 || len(cfg.Promotion.Ads) != 1 {
+		t.Fatalf("malformed legacy ad should be isolated: %+v, %v", cfg.Promotion, err)
+	}
+}
+
 func setEmailSignupWebhookEnv(t *testing.T) {
 	t.Helper()
 	disableDefaultConfigFile(t)

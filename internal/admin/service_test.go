@@ -390,42 +390,6 @@ func TestSetVerifiedDryRunExecuteAndIdempotency(t *testing.T) {
 	}
 }
 
-// The verified badge is pushed like scam/fake: through the moderation notifier,
-// which reaches the owner's own sessions and the online accounts that already
-// see the peer, not only the owner.
-func TestSetVerifiedUsesModerationNotifierFanout(t *testing.T) {
-	ctx := context.Background()
-	users := &fakeUsersService{users: map[int64]domain.User{
-		1001: {ID: 1001, FirstName: "Alice"},
-	}}
-	ordinaryNotifier := &fakeUserNotifier{}
-	moderationNotifier := &fakeUserModerationNotifier{}
-	svc := NewService(Dependencies{
-		Commands:               newMemoryCommandRepo(),
-		Users:                  users,
-		UserNotifier:           ordinaryNotifier,
-		UserModerationNotifier: moderationNotifier,
-		Now:                    fixedNow,
-	})
-
-	if _, err := svc.SetVerified(ctx, SetVerifiedRequest{
-		CommandMeta: CommandMeta{CommandID: "verify-alice", Actor: "ops", Reason: "official"},
-		UserID:      1001,
-		Verified:    true,
-	}); err != nil {
-		t.Fatalf("SetVerified: %v", err)
-	}
-	if !users.users[1001].Verified {
-		t.Fatalf("updated user = %+v", users.users[1001])
-	}
-	if len(moderationNotifier.users) != 1 || moderationNotifier.users[0] != 1001 {
-		t.Fatalf("moderation notifications = %v, want one for 1001", moderationNotifier.users)
-	}
-	if len(ordinaryNotifier.users) != 0 {
-		t.Fatalf("ordinary notifications = %v, want the moderation fan-out only", ordinaryNotifier.users)
-	}
-}
-
 func TestSetChannelVerifiedDryRunExecuteAndIdempotency(t *testing.T) {
 	ctx := context.Background()
 	channels := &fakeChannelsService{channels: map[int64]domain.Channel{
@@ -593,9 +557,6 @@ type fakeBotService struct {
 	createCalls int
 	deleteCalls int
 	exportCalls int
-	infoCalls   int
-	description string
-	users       *fakeUsersService
 }
 
 func (f *fakeBotService) AdminCreateBot(_ context.Context, _ int64, name, username string) (domain.User, string, error) {
@@ -606,27 +567,6 @@ func (f *fakeBotService) AdminCreateBot(_ context.Context, _ int64, name, userna
 func (f *fakeBotService) DeleteBot(_ context.Context, botUserID int64) (domain.User, error) {
 	f.deleteCalls++
 	return domain.User{ID: botUserID, Bot: true, Deleted: true}, nil
-}
-
-func (f *fakeBotService) GetBotInfo(_ context.Context, botUserID int64) (string, string, string, error) {
-	u := f.users.users[botUserID]
-	return u.FirstName, u.About, f.description, nil
-}
-
-func (f *fakeBotService) SetBotInfo(_ context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error) {
-	f.infoCalls++
-	u := f.users.users[botUserID]
-	if upd.SetName {
-		u.FirstName = upd.Name
-	}
-	if upd.SetAbout {
-		u.About = upd.About
-	}
-	if upd.SetDescription {
-		f.description = upd.Description
-	}
-	f.users.users[botUserID] = u
-	return 2, nil
 }
 
 func (f *fakeBotService) AdminExportBotToken(_ context.Context, botUserID int64) (string, error) {

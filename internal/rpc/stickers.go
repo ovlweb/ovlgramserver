@@ -103,7 +103,7 @@ func (r *Router) onMessagesGetStickerSet(ctx context.Context, req *tg.MessagesGe
 					zap.Int("response_hash", fallbackSet.Hash),
 				)
 			}
-			if req.Hash != 0 && req.Hash == fallbackSet.Hash {
+			if req.Hash != 0 && req.Hash == stickerSetWireHash(fallbackSet) {
 				return &tg.MessagesStickerSetNotModified{}, nil
 			}
 			return tgMessagesStickerSet(fallbackSet, fallbackDocs), nil
@@ -111,7 +111,7 @@ func (r *Router) onMessagesGetStickerSet(ctx context.Context, req *tg.MessagesGe
 		// 未 seed 的系统集 / 未知短名：回退兼容 stub，避免破坏客户端。
 		return tdesktop.StickerSet(req), nil
 	}
-	if req.Hash != 0 && req.Hash == set.Hash {
+	if req.Hash != 0 && req.Hash == stickerSetWireHash(set) {
 		return &tg.MessagesStickerSetNotModified{}, nil
 	}
 	set, err = r.stickerSetWithViewerInstallState(ctx, set)
@@ -458,6 +458,11 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 		return nil, err
 	}
 	catalogHash := featuredStickerSetsHash(visible)
+	if kind == domain.StickerSetKindEmoji {
+		// Android ignored the original MultiCovered payload. Bump the cached
+		// catalogue even if every pack still has the same identifier.
+		catalogHash = featuredEmojiCatalogHash(visible)
+	}
 	if hash != 0 && hash == catalogHash {
 		// 关键 perf 短路：目录未变直接返回，不解析任何封面文档。
 		return &tg.MessagesFeaturedStickersNotModified{Count: len(visible)}, nil
@@ -465,6 +470,10 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 	covers := r.resolveFeaturedCovers(ctx, visible)
 	covered := make([]tg.StickerSetCoveredClass, 0, len(visible))
 	for _, s := range visible {
+		if kind == domain.StickerSetKindEmoji {
+			covered = append(covered, featuredEmojiSet(s, covers))
+			continue
+		}
 		covered = append(covered, featuredCoveredSet(s, covers))
 	}
 	return &tg.MessagesFeaturedStickers{
@@ -473,6 +482,31 @@ func (r *Router) featuredStickersForKind(ctx context.Context, hash int64, kind d
 		Sets:   covered,
 		Unread: []int64{},
 	}, nil
+}
+
+func featuredEmojiSet(set domain.StickerSet, covers map[int64]domain.Document) tg.StickerSetCoveredClass {
+	docs := make([]domain.Document, 0, min(len(set.DocumentIDs), featuredCoversPerSet))
+	if len(set.DocumentIDs) <= featuredCoversPerSet {
+		for _, id := range set.DocumentIDs {
+			if doc, ok := covers[id]; ok {
+				docs = append(docs, doc)
+			}
+		}
+		if len(docs) > 0 && len(docs) == len(set.DocumentIDs) {
+			full := tgMessagesStickerSet(set, docs)
+			return &tg.StickerSetFullCovered{Set: full.Set, Packs: full.Packs, Keywords: full.Keywords, Documents: full.Documents}
+		}
+	}
+	// The client resolves the complete set on demand for larger packs.
+	return &tg.StickerSetNoCovered{Set: tgStickerSet(set)}
+}
+
+func featuredEmojiCatalogHash(sets []domain.StickerSet) int64 {
+	hash := tdesktopCountHash([]int64{1, int64(emojiStickerGroupsHash(sets)), featuredStickerSetsHash(sets)})
+	if hash == 0 {
+		return 1
+	}
+	return int64(hash)
 }
 
 // featuredServerSet reports whether a set belongs to the server itself (seeded
@@ -568,7 +602,7 @@ func stickerSetsCatalogHash(sets []domain.StickerSet) int64 {
 		if set.Archived {
 			continue
 		}
-		values = append(values, int64(set.Hash))
+		values = append(values, int64(stickerSetWireHash(set)))
 	}
 	return int64(tdesktopCountHash(values))
 }
@@ -585,6 +619,31 @@ func featuredStickerSetsHash(sets []domain.StickerSet) int64 {
 		values = append(values, set.ID)
 	}
 	return int64(tdesktopCountHash(values))
+}
+
+func emojiStickerGroupsHash(sets []domain.StickerSet) int {
+	values := make([]int64, 0, len(sets)*2)
+	for _, set := range sets {
+		if set.ID == 0 || set.Archived {
+			continue
+		}
+		values = append(values, set.ID, int64(stickerSetWireHash(set)))
+	}
+	return int(tdesktopCountHash(values) & 0x7fffffff)
+}
+
+func emojiStickerGroupIconID(sets []domain.StickerSet) int64 {
+	for _, set := range sets {
+		if set.ThumbDocumentID != 0 {
+			return set.ThumbDocumentID
+		}
+		for _, id := range set.DocumentIDs {
+			if id != 0 {
+				return id
+			}
+		}
+	}
+	return 0
 }
 
 func boolHashValue(v bool) int64 {

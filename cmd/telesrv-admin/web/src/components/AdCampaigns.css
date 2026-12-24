@@ -1,0 +1,7 @@
+.ad-campaigns { display: grid; gap: 12px; min-width: 0; }
+.ad-campaigns details { border: 1px solid var(--border, #8997a544); border-radius: 12px; padding: 14px; }
+.ad-campaigns summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.ad-fields { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); margin-top: 18px; }
+.ad-fields label { display: block; min-width: 0; }
+.ad-fields :is(input:not([type=checkbox]), select, textarea) { display: block; width: 100%; margin-top: 5px; }
+.ad-fields .wide { grid-column: 1 / -1; }

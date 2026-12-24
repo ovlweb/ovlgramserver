@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"telesrv/internal/domain"
+	"telesrv/internal/testwallet"
 )
 
 type BotsService interface {
@@ -115,6 +116,10 @@ type GatewayWebhookControl interface {
 	ConfirmBotAPIWebhookDelivery(ctx context.Context, botID, updateID int64) error
 }
 
+func WithWallet(wallet *testwallet.Store) Option {
+	return func(h *handler) { h.wallet = wallet }
+}
+
 // Option configures the Bot API gateway.
 type Option func(*handler)
 
@@ -172,6 +177,7 @@ func Start(ctx context.Context, addr string, bots BotsService, users UsersServic
 }
 
 type handler struct {
+	wallet        *testwallet.Store
 	invoices      InvoiceService
 	bots          BotsService
 	users         UsersService
@@ -243,6 +249,12 @@ func (h *handler) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !h.checkBotAccess(w, r.Context(), botID) {
+		return
+	}
+	// Local wallet operations require a direct, token-authenticated request.
+	switch strings.ToLower(method) {
+	case "gettestwallet", "sendtestcredits":
+		h.testWallet(w, r, botID, strings.EqualFold(method, "sendTestCredits"))
 		return
 	}
 	h.dispatch(w, r, botID, method)

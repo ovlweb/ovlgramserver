@@ -1,6 +1,10 @@
 import {
   ArrowRightFromSquare,
   At,
+  Bars,
+  Xmark,
+  CloudGear,
+  Target,
   ChevronDown,
   ChevronsLeft,
   ChevronsRight,
@@ -149,7 +153,7 @@ export function Shell({
   // Remembered per browser: an operator who works in a narrow window should not
   // have to re-collapse the navigation on every visit. A failed read (private
   // mode, blocked storage) just means the default.
-  const [navCollapsed, setNavCollapsed] = useState(() => {
+  const [desktopCollapsed, setNavCollapsed] = useState(() => {
     try {
       return localStorage.getItem("owpengram.nav.collapsed") === "1";
     } catch {
@@ -157,7 +161,30 @@ export function Shell({
     }
   });
 
+  const [compact, setCompact] = useState(() => window.matchMedia("(max-width: 1120px)").matches);
+  const [drawer, setDrawer] = useState(false);
+  const navCollapsed = compact ? !drawer : desktopCollapsed;
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 1120px)");
+    const resize = () => { setCompact(media.matches); setDrawer(false); };
+    media.addEventListener("change", resize);
+    return () => media.removeEventListener("change", resize);
+  }, []);
+  useEffect(() => { setDrawer(false); }, [route.href]);
+  useEffect(() => {
+    if (!drawer) return;
+    const opener = document.activeElement;
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape") setDrawer(false); };
+    document.querySelector<HTMLButtonElement>(".drawer-close")?.focus();
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("keydown", close);
+      if (opener instanceof HTMLElement) opener.focus({preventScroll:true});
+    };
+  }, [drawer]);
+
   function toggleNav() {
+    if (compact) { setDrawer(current => !current); return; }
     setNavCollapsed((current) => {
       const next = !current;
       try {
@@ -306,7 +333,9 @@ export function Shell({
 
   return (
     <div className={`shell ${navCollapsed ? "shell--nav-collapsed" : ""}`.trim()}>
-      <aside className="sidebar">
+      {drawer && <div className="drawer-shade" onClick={toggleNav} aria-hidden="true" />}
+      <aside className="sidebar" id="admin-navigation">
+        {drawer && <button className="icon-btn drawer-close" type="button" onClick={toggleNav} aria-label="Close navigation"><Xmark /></button>}
         <AppLink className="brand" href="/" navigate={navigate}>
           <span className="brand-mark"><img src={brandIconSrc} alt={brandName} onError={() => setBrandIconFailed(true)} /></span>
           <span>
@@ -314,12 +343,12 @@ export function Shell({
             <small>{"Admin Console"}</small>
           </span>
         </AppLink>
-        <nav className="nav-list" aria-label={"Primary navigation"}>
+        <nav onClick={e=>{if(drawer && (e.target as Element).closest("a"))setDrawer(false)}} className="nav-list" aria-label={"Primary navigation"}>
           <NavLink icon={<House />} href="/" route={route} navigate={navigate}>{"Overview"}</NavLink>
 
-          {(canReadAccounts || canReadChannels || canReadMessages || canReadBots || canReadBroadcasts) && (
+          {(canReadAccounts || canReadChannels || canReadMessages || canReadBots || canReadBroadcasts || canManageServer) && (
             <NavSection title={"Users and chats"} icon={<Persons />} route={route} collapsed={navCollapsed}
-              paths={["/accounts", "/channels", "/messages", "/bots", "/attach-menu", "/broadcasts"]}>
+              paths={["/accounts", "/ad-campaigns", "/channels", "/messages", "/bots", "/attach-menu", "/broadcasts"]}>
               {canReadAccounts && (
                 <NavLink icon={<Person />} href="/accounts" route={route} navigate={navigate}>{"Accounts"}</NavLink>
               )}
@@ -340,6 +369,9 @@ export function Shell({
               {canReadBots && (
                 <NavLink icon={<FaceRobot />} href="/bots" route={route} navigate={navigate}>{"Bots"}</NavLink>
               )}
+              {canManageServer && (
+                <NavLink icon={<Target />} href="/ad-campaigns" route={route} navigate={navigate}>{"Ad campaigns"}</NavLink>
+  )}
               {canReadBots && (
                 <NavLink icon={<Paperclip />} href="/attach-menu" route={route} navigate={navigate}>{"Attach menu"}</NavLink>
               )}
@@ -349,10 +381,11 @@ export function Shell({
             </NavSection>
           )}
 
-          {(canReviewModeration || canReviewVerification || (canReviewBotVerification && !thirdPartyVerificationHidden)) && (
+          {(canManageServer || canReviewModeration || canReviewVerification || (canReviewBotVerification && !thirdPartyVerificationHidden)) && (
             <NavSection title={"Moderation"} icon={<Shield />} route={route} collapsed={navCollapsed}
-              paths={["/moderation", "/verification", "/bot-verification"]}>
-              {canReviewModeration && (
+              paths={["/serverless", "/moderation", "/verification", "/bot-verification"]}>
+              {canManageServer && <NavLink icon={<CloudGear />} href="/serverless" route={route} navigate={navigate}>Serverless</NavLink>}
+ {canReviewModeration && (
                 <NavLink icon={<ShieldExclamation />} href="/moderation" route={route} navigate={navigate}>{"Reports"}</NavLink>
               )}
               {canReviewVerification && (
@@ -376,9 +409,12 @@ export function Shell({
 
           {(canManagePremium || canReadStars || canReadRatings || canReadStarGifts || canManageStarGifts || canReadUsernames) && (
             <NavSection title={"Economy"} icon={<Gem />} route={route} collapsed={navCollapsed}
-              paths={["/premium", "/stars", "/payments", "/crypto-payments", "/account-ratings", "/star-gift-catalog", "/give-gifts", "/collectible-usernames"]}>
+              paths={["/premium", "/stars", "/test-gram", "/payments", "/crypto-payments", "/account-ratings", "/star-gift-catalog", "/give-gifts", "/collectible-usernames"]}>
               {canManagePremium && (
                 <NavLink icon={<Sparkles />} href="/premium" route={route} navigate={navigate}>{"Premium"}</NavLink>
+              )}
+              {canManagePremium && (
+                <NavLink icon={<Gem />} href="/test-gram" route={route} navigate={navigate}>{"Test GRAM"}</NavLink>
               )}
               {canReadStars && (
                 <NavLink icon={<Star />} href="/stars" route={route} navigate={navigate}>{"Stars"}</NavLink>
@@ -467,18 +503,19 @@ export function Shell({
         {connectError && <div className="sidebar-server-action-error">{connectError}</div>}
         {addServerLinkOpen && <AddServerLinkModal onClose={() => setAddServerLinkOpen(false)} />}
       </aside>
-      <div className="workspace">
+      <div className="workspace" ref={el => { if (el) el.inert = drawer; }}>
         <header className="topbar">
           <div className="topbar-lead">
             <button
               className="icon-btn nav-toggle"
               type="button"
               onClick={toggleNav}
+              aria-controls="admin-navigation"
               aria-expanded={!navCollapsed}
               aria-label={navCollapsed ? "Expand navigation" : "Collapse navigation"}
               title={navCollapsed ? "Expand navigation" : "Collapse navigation"}
             >
-              {navCollapsed ? <ChevronsRight /> : <ChevronsLeft />}
+              {compact ? <Bars /> : navCollapsed ? <ChevronsRight /> : <ChevronsLeft />}
             </button>
             {section && <span className="topbar-section">{section}</span>}
             <h1 className="topbar-title" ref={setTitleSlot}>

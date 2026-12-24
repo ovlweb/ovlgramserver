@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api, errorMessage } from "../api";
 import { DataTable, FilterChip, type Column } from "../components/DataTable";
 import { MintCollectibleUsernameModal } from "../components/MintCollectibleUsernameModal";
+import { ActionButton } from "../components/ActionButton";
 import { Alert, Badge, PageFrame } from "../components/ui";
 import { displayUsername, formatCurrency, formatDate, formatRelative } from "../lib/format";
 import { useDebounced } from "../lib/useDebounced";
@@ -30,6 +31,9 @@ export function CollectibleUsernamesPage({ navigate }: { navigate: Navigate }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mintModalOpen, setMintModalOpen] = useState(false);
+  const [mintingNumber, setMintingNumber] = useState(false);
+  const [number, setNumber] = useState("");
+  const [numberOwner, setNumberOwner] = useState("");
 
   async function load(next = false) {
     setBusy(true);
@@ -80,12 +84,25 @@ export function CollectibleUsernamesPage({ navigate }: { navigate: Navigate }) {
           <button className="btn primary icon-text" type="button" onClick={() => setMintModalOpen(true)}>
             <Plus /> {"Mint username"}
           </button>
+          <button className="btn" type="button" onClick={() => setMintingNumber(!mintingNumber)}>Mint test number</button>
           <button className="icon-btn" type="button" aria-label={"Refresh"} title={"Refresh"} onClick={() => void load(false)} disabled={busy}>
             <ArrowsRotateRight className={busy ? "spin" : undefined} />
           </button>
         </>
       }
     >
+      {mintingNumber && (
+        <section className="section-block">
+          <div className="gift-fields-grid">
+            <label><span>Test collectible number</span><input value={number} inputMode="numeric" placeholder="+888 12345678" onChange={(event) => setNumber(event.target.value)} /></label>
+            <label><span>Owner user ID</span><input value={numberOwner} inputMode="numeric" onChange={(event) => setNumberOwner(event.target.value)} /></label>
+          </div>
+          <ActionButton label="Add to wallet" path="/api/actions/mint-test-wallet-number"
+            payload={() => ({ number, user_id: numberOwner })}
+            disabled={!/^(?:\+888\s*)?\d{8}$/.test(number.trim()) || !/^\d+$/.test(numberOwner)}
+            onDone={() => { setNumber(""); setMintingNumber(false); }} />
+        </section>
+      )}
       {error && <Alert>{error}</Alert>}
       <div className="list-controls">
         <label className="searchbox">

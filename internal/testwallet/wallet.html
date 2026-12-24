@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>OWallet</title>
+<link rel="stylesheet" href="./wallet.css">
+<script defer src="./wallet.js"></script>
+</head>
+<body>
+<main>
+  <header class="masthead"><span class="mark" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round"><path d="M2 7 5 4h14l3 3-10 14Z M12 4v17"/></svg></span><h1>OWallet</h1><span class="network">TEST TON</span></header>
+  <p id="notice" role="status" aria-live="polite">Opening your wallet…</p>
+  <div id="wallet" hidden>
+    <section id="card" class="card" data-theme="mint" aria-label="Wallet card">
+      <span class="card-label">Available balance</span>
+      <output id="balance">0</output><span class="unit">Test TON</span>
+      <button class="card-address" id="quick-copy"><span id="address"></span> ⧉</button>
+      <img id="card-art" alt="" hidden>
+    </section>
+    <nav class="actions" aria-label="Wallet actions">
+      <button type="button" data-open="send-panel"><span aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg></span> Send</button>
+      <button type="button" data-open="receive-panel"><span aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5 5 19M18 19H5V6"/></svg></span> Receive</button>
+      <button type="button" id="funding-button" data-open="funding-panel" hidden><span aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M4 12h16"/></svg></span> Add Funds</button>
+      <button type="button" data-open="design-panel"><span aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 2v6M16 5h6"/></svg></span> Design</button>
+    </nav>
+    <button id="keys" data-open="keys-panel"></button>
+    <section id="keys-panel" class="sheet" hidden>
+      <h2>Local signing</h2>
+      <div id="protect">
+        <p>Optional for Test TON transfers. Enabling this disables /send in chat. Use these words to unlock sending here. Native Money cannot import this server account. Losing them locks sending. Generate a fresh phrase here. Never use an existing crypto wallet phrase.</p>
+        <button id="generate">Generate 24 English words</button>
+        <div id="setup" hidden><p id="words"></p>
+        <label>Save both groups in order, then retype all 24 words<input type="password" id="repeat" autocomplete="off" spellcheck="false"></label>
+        <button id="enable">Require phrase for transfers</button></div>
+      </div>
+      <form id="restore" hidden>
+        <p>Use only the words created in OWallet for this account. Never enter a real wallet phrase. This unlocks local transfers for five minutes.</p>
+        <label>Local signing words<input type="password" id="restore-words" autocomplete="off" spellcheck="false" autocapitalize="none" required></label>
+        <button class="primary">Unlock transfers</button>
+      </form>
+      <section id="vault" hidden>
+ <h3>Encrypted OWallet backup</h3>
+ <p>Save your local signing key encrypted with a separate password. Unlock it on another device in OWallet. Keep your words safe. Native Money uses a different backup.</p>
+ <form id="vault-form">
+ <label>Backup password<input type="password" id="vault-pass" minlength="12" maxlength="128" autocomplete="off" required></label>
+ <button class="primary" id="vault-action">Save encrypted backup</button>
+ </form>
+ <button id="vault-clear" type="button" hidden>Delete encrypted backup</button>
+ </section>
+ <button id="lock" hidden>Lock now</button>
+    </section>
+    <section id="send-panel" class="sheet" hidden>
+      <h2>Send Test TON</h2>
+      <form id="transfer">
+        <label>Recipient<input id="recipient" placeholder="@username, wallet alias or address" required maxlength="80" spellcheck="false" autocapitalize="none" autocomplete="off"></label>
+        <label>Amount<input id="amount" placeholder="0.00" inputmode="decimal" required autocomplete="off" maxlength="19"></label>
+        <button class="primary" id="send" type="submit">Review transfer</button>
+      </form>
+      <div id="review" class="review" hidden>
+        <p id="payment-summary"></p>
+        <label id="unlock" hidden>Your local Money phrase<input type="password" id="phrase" autocomplete="off" spellcheck="false"></label>
+        <button class="primary" id="confirm-transfer" type="button">Confirm send</button>
+        <button id="cancel-transfer" type="button">Back</button>
+      </div>
+    </section>
+    <section id="funding-panel" class="sheet" hidden>
+      <h2>Add Test GRAM</h2>
+      <button id="buy-stars" type="button" hidden></button>
+      <button id="confirm-stars" class="primary" type="button" hidden>Confirm purchase</button>
+      <button id="deposit-crypto" type="button" hidden>Fund with USDC</button>
+      <div id="crypto-details" class="review" hidden>
+        <p id="crypto-network"></p>
+        <label>USDC deposit address<input id="crypto-address" readonly></label>
+        <label>USDC contract<input id="crypto-contract" readonly></label>
+        <form id="crypto-claim">
+          <label>Transaction hash<input id="crypto-hash" placeholder="0x…" minlength="66" maxlength="66" required spellcheck="false" autocapitalize="none" autocomplete="off"></label>
+          <button class="primary" type="submit">Verify deposit</button>
+        </form>
+      </div>
+    </section>
+    <section id="receive-panel" class="sheet" hidden>
+      <h2>Receive Test TON</h2>
+      <label>Wallet address<input id="receive-address" readonly></label>
+      <button class="primary" id="copy" type="button">Copy address</button>
+      <form id="alias-form">
+        <label>Collectible username alias<select id="alias"></select></label>
+        <button type="submit">Save alias</button>
+      </form>
+    </section>
+    <section id="design-panel" class="sheet" hidden>
+      <h2>Design your card</h2>
+      <form id="design-form">
+        <label>Color<select id="theme"><option value="mint">Mint</option><option value="indigo">Indigo</option><option value="amber">Amber</option></select></label>
+        <label>Gift on your card<select id="card-gift"></select></label>
+        <button class="primary" type="submit">Save design</button>
+      </form>
+    </section>
+    <section aria-label="Wallet overview">
+      <nav class="tabs" aria-label="Wallet sections">
+        <button type="button" data-tab="activity" aria-pressed="true">Activity</button>
+        <button type="button" data-tab="collection" aria-pressed="false">Collection</button>
+      </nav>
+      <div id="activity-pane"><ul id="activity"></ul><p class="empty" id="no-activity" hidden>No transfers yet.</p></div>
+      <div id="collection-pane" hidden>
+        <div class="subhead"><h2>Wallet collection</h2></div>
+        <ul class="collection" id="collection"></ul>
+        <p class="empty" id="no-assets" hidden>Your wallet collection is empty.</p>
+        <div class="subhead"><h2>Available gifts</h2></div>
+        <ul class="collection" id="available-gifts"></ul>
+        <p class="empty" id="no-gifts" hidden>No gifts to add.</p>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

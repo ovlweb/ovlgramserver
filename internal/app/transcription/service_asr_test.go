@@ -248,3 +248,24 @@ func TestConvertToWAVWithFFmpeg(t *testing.T) {
 		t.Fatal("a playlist was converted")
 	}
 }
+
+func TestAPISpeechBackend(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer sample" || r.FormValue("model") != "speech-model" || r.FormValue("language") != "" || r.FormValue("translate") != "" {
+			t.Error("invalid API request")
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			t.Error(err)
+		} else {
+			f.Close()
+		}
+		io.WriteString(w, `{"text":"hello"}`)
+	}))
+	defer srv.Close()
+	svc := NewService(nil, nil, Options{URL: srv.URL + "/v1/audio/transcriptions", Model: "speech-model", APIKey: "sample"}, nil)
+	text, e := svc.infer(context.Background(), []byte("demo"), "voice.wav")
+	if e != nil || text != "hello" {
+		t.Fatal(text, e)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"telesrv/internal/clienttext"
 	"time"
 
 	"go.uber.org/zap"
@@ -75,6 +76,7 @@ You can control me by sending these commands:
 
 /newbot - create a new bot
 /mybots - edit your bots
+/serverless - host a command bot and manage payments
 
 Edit Bots
 /setname - change a bot's name
@@ -127,10 +129,10 @@ func (s *Service) HandlesBot(botUserID int64) bool {
 		// pipeline is concerned.
 		return !s.hideThirdPartyVerification
 	case domain.BotFatherUserID, domain.StickersBotUserID, domain.ChatBotUserID,
-		domain.VerifyBotUserID, domain.PremiumBotUserID:
+		domain.VerifyBotUserID, domain.PremiumBotUserID, domain.FragmentWalletBotUserID, domain.PersonaliseBotUserID, domain.RoseBotUserID:
 		return true
 	default:
-		return false
+		return s.isHosted(botUserID)
 	}
 }
 
@@ -145,36 +147,51 @@ func (s *Service) OnPrivateMessage(ctx context.Context, botUserID int64, msg dom
 	if msg.From.Type != domain.PeerTypeUser || userID == 0 || userID == botUserID {
 		return
 	}
-	if msg.Media != nil && msg.Media.Kind == domain.MessageMediaKindService {
-		// A service message in the bot's chat (e.g. the payment receipt
-		// of a crypto top-up) is not something the user typed.
-		return
-	}
 	switch botUserID {
 	case domain.BotFatherUserID:
-		go s.respondAsBotFatherMessage(userID, msg) // wave3-games: game photo/GIF steps
+		go s.respondAsBotFatherMessage(userID, msg, session) // wave3-games: game photo/GIF steps
 	case domain.StickersBotUserID:
-		go s.respondAsStickers(userID, msg)
+		go s.respondAsStickers(userID, msg, session)
 	case domain.ChatBotUserID:
-		go s.respondAsChatBot(userID, msg)
+		go s.respondAsChatBot(userID, msg, session)
 	case domain.VerifyBotUserID:
-		go s.respondAsVerify(userID, msg)
+		go s.respondAsVerify(userID, msg, session)
 	case domain.VerifierBotUserID:
-		go s.respondAsVerifier(userID, msg)
+		go s.respondAsVerifier(userID, msg, session)
 	case domain.PremiumBotUserID:
-		go s.respondAsPremium(userID, msg)
+		go s.respondAsPremium(userID, msg, session)
+	case domain.PersonaliseBotUserID:
+		if s.fragmentWallet != nil {
+			go func() {
+				c, cancel := context.WithTimeout(clienttext.With(context.Background(), session), 10*time.Second)
+				defer cancel()
+				s.sendServiceBotReply(c, botUserID, userID, botReply{Text: s.fragmentWallet.PersonaliseCommand(c, userID, msg.Body)})
+			}()
+		}
+	case domain.FragmentWalletBotUserID:
+		go s.respondAsFragmentWallet(userID, msg, session)
+	case domain.RoseBotUserID:
+		go s.respondAsRose(userID, session)
+	default:
+		go s.hostedReply(botUserID, userID, msg.Body, session)
 	}
+}
+
+func (s *Service) respondAsRose(userID int64, sessions ...domain.ClientSessionMetadata) {
+	ctx, cancel := context.WithTimeout(clienttext.With(context.Background(), sessions...), 5*time.Second)
+	defer cancel()
+	s.sendServiceBotReply(ctx, domain.RoseBotUserID, userID, botReply{Text: "Add Rose to a supergroup and give it permission to restrict members or delete messages. Use /help in the group to see the available commands."})
 }
 
 // respondAsBotFather 生成并写入 BotFather 回复（OnPrivateMessage 在 goroutine 内调用）。
 // 按用户取条带锁串行：状态机 Get→modify→Upsert/Delete 的 RMW 因此原子、回复保序，
 // 不同用户并发不受影响。ctx 用 Background（脱离已返回的用户 RPC），限较长超时。
-func (s *Service) respondAsBotFather(userID int64, body string) {
+func (s *Service) respondAsBotFather(userID int64, body string, sessions ...domain.ClientSessionMetadata) {
 	mu := s.serviceBotReplyLock(domain.BotFatherUserID, userID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(clienttext.With(context.Background(), sessions...), 30*time.Second)
 	defer cancel()
 	reply := s.handleBotFather(ctx, userID, body)
 	s.sendServiceBotReply(ctx, domain.BotFatherUserID, userID, reply)
@@ -205,6 +222,7 @@ func (s *Service) sendServiceBotReplyResult(ctx context.Context, botUserID, user
 	if s == nil || s.messages == nil || (reply.Text == "" && reply.Media.IsZero()) {
 		return domain.SendPrivateTextResult{}, false
 	}
+	reply = localizedReply(ctx, botUserID, reply)
 	markup := reply.ReplyMarkup
 	if err := domain.ValidateReplyMarkup(markup); err != nil {
 		// 键盘校验必须先于落库（I9）：结构非法的 markup 绝不写库，但正文仍然发出
@@ -265,6 +283,9 @@ var botFatherGlobalCommands = map[string]bool{
 
 func (s *Service) handleBotFather(ctx context.Context, userID int64, text string) botReply {
 	text = strings.TrimSpace(text)
+	if fields := strings.Fields(text); len(fields) > 0 && fields[0] == "/serverless" {
+		return botReply{Text: s.hostedCommand(ctx, userID, text)}
+	}
 	state, found, err := s.bots.GetBotChatState(ctx, domain.BotFatherUserID, userID)
 	if err != nil {
 		s.log.Error("botfather: get chat state", zap.Int64("user_id", userID), zap.Error(err))
@@ -1357,6 +1378,25 @@ func (s *Service) ownedBots(ctx context.Context, ownerUserID int64) ([]ownedBot,
 	users, err := s.users.ByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
+	}
+	// A converted or reordered username can live entirely in the registry.
+	if registry, ok := s.usernameRegistry.(interface {
+		UsernamesBatch(context.Context, []domain.Peer) (map[domain.Peer][]domain.Username, error)
+	}); ok {
+		peers := make([]domain.Peer, len(users))
+		for i, u := range users {
+			peers[i] = domain.Peer{Type: domain.PeerTypeUser, ID: u.ID}
+		}
+		if names, err := registry.UsernamesBatch(ctx, peers); err == nil {
+			for i, peer := range peers {
+				for _, row := range domain.SortUsernames(names[peer]) {
+					if row.Active && row.Username != "" {
+						users[i].Username = row.Username
+						break
+					}
+				}
+			}
+		}
 	}
 	byID := make(map[int64]domain.User, len(users))
 	for _, u := range users {

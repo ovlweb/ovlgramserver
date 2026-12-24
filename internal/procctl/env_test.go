@@ -188,6 +188,23 @@ func TestWriteEnvValuesPreservesUnrelatedCustomValues(t *testing.T) {
 	}
 }
 
+func TestWriteEnvValuesRejectInvalidSponsoredURL(t *testing.T) {
+	root := t.TempDir()
+	data := []byte("TELESRV_AD_CHANNEL_ID=1\nTELESRV_AD_TITLE=Title\nTELESRV_AD_TEXT=Text\nTELESRV_AD_URL=https://example.test\n")
+	for _, name := range []string{".env.example", ".env"} {
+		if err := os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &Manager{Root: root}
+	if err := m.WriteEnvValues(map[string]string{"TELESRV_AD_URL": "https;//example.test"}); err == nil {
+		t.Fatal("accepted invalid ad URL")
+	}
+	if got, err := os.ReadFile(filepath.Join(root, ".env")); err != nil || string(got) != string(data) {
+		t.Fatal("invalid save changed .env")
+	}
+}
+
 func TestWriteEnvValuesKeepsOldEnvWhenValidationFails(t *testing.T) {
 	root := findRepoRoot(t)
 	tmpl, err := os.ReadFile(filepath.Join(root, ".env.example"))
@@ -229,5 +246,56 @@ func TestWriteEnvValuesKeepsOldEnvWhenValidationFails(t *testing.T) {
 	}
 	if err := m.WriteEnvValues(map[string]string{"TELESRV_DC": "3"}); err != nil {
 		t.Fatalf("WriteEnvValues(valid): %v", err)
+	}
+}
+
+func TestCampaignEditorMigratesLegacyAdOnce(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const key = "TELESRV_AD_CAMPAIGNS"
+	write(".env.example", "## Advertising -- Campaigns\n"+key+"=[]\n")
+	write(".env", `TELESRV_AD_CHANNEL_ID=42
+TELESRV_AD_TITLE=Legacy
+TELESRV_AD_TEXT=Original
+TELESRV_AD_URL=https://ads.example.org/
+TELESRV_AD_CAMPAIGNS=[{"title":"Second","text":"Video","placement":"video","url":"https://example.org/"}]
+`)
+	m := NewManager(dir)
+	read := func() string {
+		t.Helper()
+		groups, err := m.ReadEnvGroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range groups {
+			for _, f := range g.Fields {
+				if f.Key == key {
+					return f.Value
+				}
+			}
+		}
+		t.Fatal("missing campaign field")
+		return ""
+	}
+	before := read()
+	if strings.Count(before, `"title"`) != 2 || !strings.Contains(before, `"target":42`) {
+		t.Fatal(before)
+	}
+	for _, want := range []string{before, "[]"} {
+		if err := m.WriteEnvValues(map[string]string{key: want}); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); got != want {
+			t.Fatalf("got %s want %s", got, want)
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, ".env"))
+		if err != nil || strings.Contains(string(raw), "TELESRV_AD_CHANNEL_ID") {
+			t.Fatalf("legacy ad survived save: %s %v", raw, err)
+		}
 	}
 }

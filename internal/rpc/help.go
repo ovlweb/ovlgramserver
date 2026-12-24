@@ -2,6 +2,8 @@ package rpc
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/owpengram/owpengram-td/tg"
@@ -34,26 +36,7 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.HelpGetAppUpdateRequest](d, tlprofile.SemanticMethodHelpGetAppUpdate, func(ctx context.Context, layerRequest *tg.HelpGetAppUpdateRequest) (any, error) {
 		return r.onHelpGetAppUpdate(ctx, layerRequest.Source)
 	})
-	registerRPC[*tg.HelpGetAppConfigRequest](d, tlprofile.SemanticMethodHelpGetAppConfig, func(ctx context.Context, layerRequest *tg.HelpGetAppConfigRequest) (any, error) {
-		hash := layerRequest.
-			Hash
-		_ = hash
-
-		if r.deps.Help == nil {
-			return tdesktop.AppConfig(hash), nil
-		}
-		userID, _ := UserIDFrom(ctx)
-		cfg, _, err := r.deps.Help.GetAppConfig(ctx, userID, hash)
-		if err != nil {
-			return nil, internalErr()
-		}
-		// money-screens: crypto checkout keys follow the admin panel at runtime.
-		cfg = withCryptoStarsAppConfig(cfg, r.cryptoTopup())
-		if hash != 0 && hash == cfg.Hash {
-			return &tg.HelpAppConfigNotModified{}, nil
-		}
-		return &tg.HelpAppConfig{Hash: cfg.Hash, Config: tgJSONValue(cfg.JSON)}, nil
-	})
+	registerRPC(d, tlprofile.SemanticMethodHelpGetAppConfig, r.onHelpGetAppConfig)
 	registerRPC[*tg.HelpGetCountriesListRequest](d, tlprofile.SemanticMethodHelpGetCountriesList, func(ctx context.Context, req *tg.HelpGetCountriesListRequest) (any, error) {
 		if r.deps.Help == nil {
 			return tdesktop.CountriesList(req.Hash), nil
@@ -88,9 +71,8 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
 
 		return tdesktop.PeerProfileColors(hash), nil
 	})
-	registerRPC[*tg.HelpGetPromoDataRequest](d, tlprofile.SemanticMethodHelpGetPromoData, func(ctx context.Context, layerRequest *tg.HelpGetPromoDataRequest) (any, error) {
-		return tdesktop.PromoData(r.clock.Now()), nil
-	})
+	registerRPC(d, tlprofile.SemanticMethodHelpGetPromoData, r.onHelpGetPromoData)
+	registerRPC(d, tlprofile.SemanticMethodHelpHidePromoData, r.onHelpHidePromoData)
 	registerRPC[*tg.HelpGetTermsOfServiceUpdateRequest](d, tlprofile.SemanticMethodHelpGetTermsOfServiceUpdate, func(ctx context.Context, layerRequest *tg.HelpGetTermsOfServiceUpdateRequest) (any, error) {
 		return tdesktop.TermsOfServiceUpdate(r.clock.Now()), nil
 	})
@@ -114,6 +96,75 @@ func (r *Router) registerHelp(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.HelpGetPremiumPromoRequest](d, tlprofile.SemanticMethodHelpGetPremiumPromo, func(ctx context.Context, layerRequest *tg.HelpGetPremiumPromoRequest) (any, error) {
 		return r.onHelpGetPremiumPromo(ctx)
 	})
+}
+
+func (r *Router) onHelpGetAppConfig(ctx context.Context, req *tg.HelpGetAppConfigRequest) (any, error) {
+	legacyCamera := needsLegacyIOSCameraPicker(ctx)
+	hash := req.Hash
+	if legacyCamera {
+		// Compare the cached hash against the platform-specific config below.
+		hash = 0
+	}
+
+	var response tg.HelpAppConfigClass
+	if r.deps.Help == nil {
+		response = tdesktop.AppConfig(hash)
+	} else {
+		userID, _ := UserIDFrom(ctx)
+		cfg, _, err := r.deps.Help.GetAppConfig(ctx, userID, 0)
+		if err != nil {
+			return nil, internalErr()
+		}
+		cfg = withCryptoStarsAppConfig(cfg, r.cryptoTopup())
+		if hash != 0 && hash == cfg.Hash {
+			return &tg.HelpAppConfigNotModified{}, nil
+		}
+		response = &tg.HelpAppConfig{Hash: cfg.Hash, Config: tgJSONValue(cfg.JSON)}
+	}
+	if !legacyCamera {
+		return response, nil
+	}
+
+	cfg, ok := response.(*tg.HelpAppConfig)
+	if !ok {
+		return nil, internalErr()
+	}
+	obj, ok := cfg.Config.(*tg.JSONObject)
+	if !ok {
+		return nil, internalErr()
+	}
+	const disableMediaEditor = "ios_killswitch_disable_chat_media_editor_v2"
+	for _, entry := range obj.Value {
+		if entry.Key == disableMediaEditor {
+			// This client switches to the classic picker whenever the key is present.
+			if cfg.Hash == req.Hash {
+				return &tg.HelpAppConfigNotModified{}, nil
+			}
+			return cfg, nil
+		}
+	}
+	// Give the workaround its own hash so clients replace previously cached config.
+	legacyHash := cfg.Hash ^ 0x40000000
+	if legacyHash == req.Hash && req.Hash != 0 {
+		return &tg.HelpAppConfigNotModified{}, nil
+	}
+	values := append(slices.Clone(obj.Value), tg.JSONObjectValue{Key: disableMediaEditor, Value: &tg.JSONBool{Value: true}})
+	return &tg.HelpAppConfig{Hash: legacyHash, Config: &tg.JSONObject{Value: values}}, nil
+}
+
+// OwpenGram 13.2 build 10000 aborts in AVCapturePhotoOutput during the new
+// attachment picker camera's setup on iOS 27. Its classic picker uses a
+// different capture path. Keep other versions on their usual picker.
+func needsLegacyIOSCameraPicker(ctx context.Context) bool {
+	info, ok := ClientInfoFrom(ctx)
+	if !ok || info.ClientType() != ClientTypeIOS || strings.TrimSpace(info.AppVersion) != "13.2 (10000)" {
+		return false
+	}
+	version := strings.ToLower(strings.TrimSpace(info.SystemVersion))
+	version = strings.TrimPrefix(version, "iphone os ")
+	version = strings.TrimPrefix(version, "ios ")
+	major, _, _ := strings.Cut(version, ".")
+	return major == "27"
 }
 
 // onHelpSaveAppLog 为官方客户端的 fire-and-forget 应用遥测提供有界兼容应答。
@@ -182,9 +233,8 @@ type premiumPromoSectionFilter interface {
 }
 
 // onHelpGetPremiumPromo returns the viewer-specific Premium status plus the
-// immutable, startup-seeded video catalog. Period options intentionally remain
-// empty: telesrv has no subscription purchase backend and must not advertise
-// dead payment URLs. All six TL fields are mandatory.
+// immutable, startup-seeded video catalog. Desktop can display Stars prices
+// for the plans it opens through the Premium bot.
 func (r *Router) onHelpGetPremiumPromo(ctx context.Context) (*tg.HelpPremiumPromo, error) {
 	promo := &tg.HelpPremiumPromo{
 		StatusText:     branding.PremiumName() + " is not active on this account.",

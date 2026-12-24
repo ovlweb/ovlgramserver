@@ -38,6 +38,7 @@ func factCheckTestRouter(t *testing.T) (*Router, *memory.ChannelStore, domain.Us
 	if err != nil {
 		t.Fatalf("send post: %v", err)
 	}
+	channelStore.SetFactChecker(owner.ID, true)
 	r := New(Config{}, Deps{
 		Users:    users.NewService(userStore),
 		Channels: channels.NewService(channelStore),
@@ -45,7 +46,20 @@ func factCheckTestRouter(t *testing.T) (*Router, *memory.ChannelStore, domain.Us
 	return r, channelStore, owner, created.Channel, post.Message
 }
 
-// TestMessagesEditFactCheckStoresVerdict 验证作者可以写事实核查，
+func TestChannelOwnerCannotFactCheckAfterRevocation(t *testing.T) {
+	r, store, owner, channel, post := factCheckTestRouter(t)
+	store.SetFactChecker(owner.ID, false)
+	ctx := WithUserID(context.Background(), owner.ID)
+	_, err := r.onMessagesEditFactCheck(ctx, &tg.MessagesEditFactCheckRequest{
+		Peer:  &tg.InputPeerChannel{ChannelID: channel.ID, AccessHash: channel.AccessHash},
+		MsgID: post.ID, Text: tg.TextWithEntities{Text: "owner verdict"},
+	})
+	if err == nil {
+		t.Fatal("creator retained fact-check access after revocation")
+	}
+}
+
+// TestMessagesEditFactCheckStoresVerdict 验证授权核查员可以写事实核查，
 // 并且标签随消息下发（客户端据此渲染）。
 func TestMessagesEditFactCheckStoresVerdict(t *testing.T) {
 	r, _, owner, channel, post := factCheckTestRouter(t)

@@ -96,6 +96,27 @@ func (f premiumGatingFixture) send(t *testing.T, from domain.User, peer tg.Input
 	return newMessageFromUpdates(t, updates)
 }
 
+func TestBotPackEmojiNeedsActiveCollectible(t *testing.T) {
+	f := newPremiumGatingFixture(t)
+	ctx := context.Background()
+	bot, err := f.users.Create(ctx, domain.User{Phone: "15550007104", FirstName: "Test", Bot: true, BotInfoVersion: 1, AccessHash: 44})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := newFakeUsernameRegistry()
+	f.r.deps.Usernames = reg
+	for _, tc := range []struct {
+		user         int64
+		active, want bool
+	}{{bot.ID, false, false}, {bot.ID, true, true}, {f.free.ID, true, false}} {
+		reg.byPeer[domain.Peer{Type: domain.PeerTypeUser, ID: tc.user}] = []domain.Username{{Active: tc.active, CollectibleID: 4}}
+		policy, err := f.r.customEmojiSendPolicy(ctx, tc.user, domain.Peer{Type: domain.PeerTypeUser, ID: f.friend.ID}, []int64{gatingPaidEmojiID})
+		if err != nil || policy.Unrestricted != tc.want {
+			t.Fatalf("%+v: %+v %v", tc, policy, err)
+		}
+	}
+}
+
 func TestCustomEmojiGateOnSend(t *testing.T) {
 	f := newPremiumGatingFixture(t)
 	toFriend := &tg.InputPeerUser{UserID: f.friend.ID, AccessHash: f.friend.AccessHash}

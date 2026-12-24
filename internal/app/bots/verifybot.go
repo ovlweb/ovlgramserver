@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"telesrv/internal/clienttext"
 	"time"
 	"unicode/utf8"
 
@@ -214,12 +215,12 @@ type verifyOption struct {
 // respondAsVerify generates and writes one @verifybot reply. It is called from
 // OnPrivateMessage's goroutine, serialised per user by serviceBotReplyLock, on a
 // context detached from the user's already-answered RPC.
-func (s *Service) respondAsVerify(userID int64, msg domain.Message) {
+func (s *Service) respondAsVerify(userID int64, msg domain.Message, sessions ...domain.ClientSessionMetadata) {
 	mu := s.serviceBotReplyLock(domain.VerifyBotUserID, userID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(clienttext.With(context.Background(), sessions...), 30*time.Second)
 	defer cancel()
 	if allowed, retryAfter := s.allowVerifyDialog(ctx, userID); !allowed {
 		s.sendServiceBotReply(ctx, domain.VerifyBotUserID, userID, botReply{
@@ -348,11 +349,22 @@ func (s *Service) handleVerifyCommand(ctx context.Context, userID int64, cmd str
 // updateBotCallbackQuery, because an internal bot has no MTProto session and no
 // Bot API queue: the ordinary path could only ever end in BOT_RESPONSE_TIMEOUT.
 func (s *Service) OnCallbackQuery(ctx context.Context, query domain.BotCallbackQuery) (domain.BotCallbackAnswer, bool, error) {
+	ctx = clienttext.With(ctx, query.ClientSession)
+	ans, ok, err := s.handleBuiltinCallback(ctx, query)
+	if ok && domain.IsSystemUserID(query.BotUserID) {
+		ans.Message = clienttext.For(ctx).Translate(ans.Message)
+	}
+	return ans, ok, err
+}
+func (s *Service) handleBuiltinCallback(ctx context.Context, query domain.BotCallbackQuery) (domain.BotCallbackAnswer, bool, error) {
 	if s == nil || s.bots == nil || !s.HandlesBot(query.BotUserID) {
 		return domain.BotCallbackAnswer{}, false, nil
 	}
 	if query.UserID <= 0 || query.UserID == query.BotUserID {
 		return domain.BotCallbackAnswer{}, false, nil
+	}
+	if query.BotUserID == domain.FragmentWalletBotUserID {
+		return s.onFragmentWalletCallback(ctx, query)
 	}
 	if query.BotUserID == domain.VerifierBotUserID {
 		// The built-in third-party verifier owns its own token table and dialog

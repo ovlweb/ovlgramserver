@@ -16,25 +16,14 @@ func renderFrame(a *animation, t float64, size int) *image.NRGBA {
 	root := affine{a: scale, d: scale, e: (float64(size) - a.W*scale) / 2, f: (float64(size) - a.H*scale) / 2}
 	r := &renderer{dst: dst, raster: vector.NewRasterizer(size, size)}
 
-	byInd := make(map[int]*layer, len(a.Layers))
-	for i := range a.Layers {
-		if l := &a.Layers[i]; l.Ind != nil {
-			byInd[*l.Ind] = l
+	assets := make(map[string][]layer, len(a.Assets))
+	for _, asset := range a.Assets {
+		if asset.ID != "" {
+			assets[asset.ID] = asset.Layers
 		}
 	}
-	for i := len(a.Layers) - 1; i >= 0; i-- {
-		l := &a.Layers[i]
-		if l.Ty != 4 || l.Hidden || t < l.IP || t >= l.OP {
-			continue
-		}
-		lt := layerTime(l, t)
-		opacity := l.KS.O.number(lt, 100) / 100
-		if opacity <= 0 {
-			continue
-		}
-		r.group(l.Shapes, root.mul(worldMatrix(l, byInd, t, 0)), opacity, lt)
-	}
-
+	budget := 4096
+	r.composition(a.Layers, assets, root, 1, t, 0, &budget)
 	out := image.NewNRGBA(dst.Bounds())
 	draw.Draw(out, out.Bounds(), dst, image.Point{}, draw.Src)
 	return out
@@ -357,4 +346,39 @@ func (g *gradientImage) alphaAt(f float64) float64 {
 		}
 	}
 	return a[len(a)-1].a
+}
+
+// Nested precompositions use their own indexes and timeline. Bound both
+// recursion and total expanded layers for cyclic or highly reused assets.
+func (r *renderer) composition(layers []layer, assets map[string][]layer, root affine, alpha, t float64, depth int, budget *int) {
+	if depth > 12 || len(layers) > *budget {
+		return
+	}
+	*budget -= len(layers)
+	byInd := make(map[int]*layer, len(layers))
+	for i := range layers {
+		if l := &layers[i]; l.Ind != nil {
+			byInd[*l.Ind] = l
+		}
+	}
+	for i := len(layers) - 1; i >= 0; i-- {
+		l := &layers[i]
+		if (l.Ty != 4 && l.Ty != 0) || l.Hidden || t < l.IP || t >= l.OP {
+			continue
+		}
+		lt := layerTime(l, t)
+		opacity := alpha * l.KS.O.number(lt, 100) / 100
+		if opacity <= 0 {
+			continue
+		}
+		transform := root.mul(worldMatrix(l, byInd, t, 0))
+		if l.Ty == 0 {
+			if children := assets[l.RefID]; len(children) > 0 {
+				r.composition(children, assets, transform, opacity, lt, depth+1, budget)
+			}
+		} else {
+			r.group(l.Shapes, transform, opacity, lt)
+		}
+	}
+
 }

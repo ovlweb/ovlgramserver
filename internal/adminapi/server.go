@@ -17,6 +17,7 @@ import (
 
 	"telesrv/internal/admin"
 	"telesrv/internal/app/cryptopay"
+	"telesrv/internal/app/cryptopay/wallet"
 	"telesrv/internal/app/gifpack"
 	"telesrv/internal/app/stickerpack"
 	"telesrv/internal/app/giftpack"
@@ -51,20 +52,13 @@ type Service interface {
 	GrantStarsAll(ctx context.Context, req admin.GrantStarsAllRequest) (admin.CommandResult, error)
 	CreditCryptoInvoice(ctx context.Context, req admin.CryptoPayInvoiceRequest) (admin.CommandResult, error)
 	ResolveCryptoInvoice(ctx context.Context, req admin.CryptoPayInvoiceRequest) (admin.CommandResult, error)
-	// Crypto payment settings: the Stars packages (see
-	// internal/admin/cryptopay_settings.go).
+	// Admin wallet (see internal/admin/cryptopay_wallet.go).
+	CryptoPaySettings(ctx context.Context) (cryptopay.SettingsView, error)
 	SetCryptoPaySettings(ctx context.Context, req admin.CryptoPaySettingsRequest) (admin.CommandResult, error)
-	// NOWPayments (see internal/admin/cryptopay_provider.go).
-	CryptoPayProvider(ctx context.Context) (cryptopay.ProviderView, error)
-	SetCryptoPayProvider(ctx context.Context, req admin.CryptoPayProviderRequest) (admin.CommandResult, error)
-	TestCryptoPayProvider(ctx context.Context, req admin.CryptoPayProviderTestRequest) (cryptopay.ProviderTestResult, error)
-	ReconcileCryptoPayProvider(ctx context.Context, req admin.CryptoPayProviderPaymentRequest) (admin.CommandResult, error)
-	SandboxPayCryptoPayProvider(ctx context.Context, req admin.CryptoPayProviderPaymentRequest) (admin.CommandResult, error)
-	SettleCryptoPayProviderExtra(ctx context.Context, req admin.CryptoPayProviderExtraRequest) (admin.CommandResult, error)
-	// Payments: the provider list and the per-provider switch (see
-	// internal/admin/payments.go).
-	PaymentsOverview(ctx context.Context) (cryptopay.PaymentsOverview, error)
-	SetPaymentsProviderEnabled(ctx context.Context, req admin.PaymentsProviderEnabledRequest) (admin.CommandResult, error)
+	CryptoWallet(ctx context.Context, refresh bool) (wallet.View, error)
+	EnableCryptoPay(ctx context.Context, req admin.CryptoPayEnableRequest) (admin.CommandResult, error)
+	WithdrawCrypto(ctx context.Context, req admin.CryptoWithdrawRequest) (admin.CommandResult, error)
+	RevealRecoveryPhrase(ctx context.Context, meta admin.CommandMeta) (admin.CommandResult, string, error)
 	DeleteAccount(ctx context.Context, req admin.DeleteAccountRequest) (admin.CommandResult, error)
 	AutoSubscribeBackfill(ctx context.Context, req admin.AutoSubscribeBackfillRequest) (admin.CommandResult, error)
 	UpsertPremiumPlan(ctx context.Context, req admin.UpsertPremiumPlanRequest) (admin.CommandResult, error)
@@ -73,11 +67,9 @@ type Service interface {
 	SetUserFlags(ctx context.Context, req admin.SetUserFlagsRequest) (admin.CommandResult, error)
 	SetChannelVerified(ctx context.Context, req admin.SetChannelVerifiedRequest) (admin.CommandResult, error)
 	SetChannelFlags(ctx context.Context, req admin.SetChannelFlagsRequest) (admin.CommandResult, error)
-	SetChannelFeedExcluded(ctx context.Context, req admin.SetChannelFeedExcludedRequest) (admin.CommandResult, error)
 	CreateBot(ctx context.Context, req admin.CreateBotRequest) (admin.CommandResult, error)
 	CreateBroadcast(ctx context.Context, req admin.CreateBroadcastRequest) (admin.CommandResult, error)
 	DeleteBot(ctx context.Context, req admin.DeleteBotRequest) (admin.CommandResult, error)
-	SetBotInfo(ctx context.Context, req admin.SetBotInfoRequest) (admin.CommandResult, error)
 	ExportBotToken(ctx context.Context, req admin.ExportBotTokenRequest) (admin.CommandResult, error)
 	SetSupport(ctx context.Context, req admin.SetSupportRequest) (admin.CommandResult, error)
 	SetUsername(ctx context.Context, req admin.SetUsernameRequest) (admin.CommandResult, error)
@@ -261,15 +253,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/premium/refund", s.authorized(PermissionPremiumManage, s.handleRefundPremium))
 	mux.HandleFunc("POST /v1/cryptopay/credit", s.authorized(PermissionPremiumManage, s.handleCreditCryptoInvoice))
 	mux.HandleFunc("POST /v1/cryptopay/resolve", s.authorized(PermissionPremiumManage, s.handleResolveCryptoInvoice))
+	mux.HandleFunc("GET /v1/cryptopay/settings", s.authorized(PermissionPremiumManage, s.handleCryptoPaySettings))
 	mux.HandleFunc("POST /v1/cryptopay/settings/set", s.authorized(PermissionPremiumManage, s.handleSetCryptoPaySettings))
-	mux.HandleFunc("GET /v1/cryptopay/provider", s.authorized(PermissionPremiumManage, s.handleCryptoPayProvider))
-	mux.HandleFunc("POST /v1/cryptopay/provider/set", s.authorized(PermissionPremiumManage, s.handleSetCryptoPayProvider))
-	mux.HandleFunc("POST /v1/cryptopay/provider/test", s.authorized(PermissionPremiumManage, s.handleTestCryptoPayProvider))
-	mux.HandleFunc("POST /v1/cryptopay/provider/reconcile", s.authorized(PermissionPremiumManage, s.handleReconcileCryptoPayProvider))
-	mux.HandleFunc("POST /v1/cryptopay/provider/sandbox-pay", s.authorized(PermissionPremiumManage, s.handleSandboxPayCryptoPayProvider))
-	mux.HandleFunc("POST /v1/cryptopay/provider/extra", s.authorized(PermissionPremiumManage, s.handleSettleCryptoPayProviderExtra))
-	mux.HandleFunc("GET /v1/payments", s.authorized(PermissionPremiumManage, s.handlePaymentsOverview))
-	mux.HandleFunc("POST /v1/payments/provider/enabled", s.authorized(PermissionPremiumManage, s.handleSetPaymentsProviderEnabled))
+	mux.HandleFunc("GET /v1/cryptopay/wallet", s.authorized(PermissionPremiumManage, s.handleCryptoWallet))
+	mux.HandleFunc("POST /v1/cryptopay/enable", s.authorized(PermissionPremiumManage, s.handleEnableCryptoPay))
+	mux.HandleFunc("POST /v1/cryptopay/withdraw", s.authorized(PermissionPremiumManage, s.handleWithdrawCrypto))
+	mux.HandleFunc("POST /v1/cryptopay/recovery-phrase", s.authorized(PermissionPremiumManage, s.handleRevealRecoveryPhrase))
 	mux.HandleFunc("POST /v1/accounts/set-verified", s.authenticated(s.handleSetVerified))
 	mux.HandleFunc("POST /v1/accounts/set-flags", s.authenticated(s.handleSetUserFlags))
 	mux.HandleFunc("POST /v1/accounts/set-support", s.authenticated(s.handleSetSupport))
@@ -286,7 +275,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/channels/set-avatar", s.authenticated(s.handleSetChannelAvatar))
 	mux.HandleFunc("POST /v1/channels/set-verified", s.authenticated(s.handleSetChannelVerified))
 	mux.HandleFunc("POST /v1/channels/set-flags", s.authenticated(s.handleSetChannelFlags))
-	mux.HandleFunc("POST /v1/channels/set-feed-excluded", s.authenticated(s.handleSetChannelFeedExcluded))
 	mux.HandleFunc("POST /v1/channels/set-settings", s.authenticated(s.handleSetChannelSettings))
 	mux.HandleFunc("POST /v1/channels/set-username", s.authenticated(s.handleSetChannelUsername))
 	mux.HandleFunc("POST /v1/channels/set-color", s.authenticated(s.handleSetChannelColor))
@@ -294,7 +282,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/bots/create", s.authenticated(s.handleCreateBot))
 	mux.HandleFunc("POST /v1/broadcasts/create", s.authenticated(s.handleCreateBroadcast))
 	mux.HandleFunc("POST /v1/bots/delete", s.authenticated(s.handleDeleteBot))
-	mux.HandleFunc("POST /v1/bots/set-info", s.authenticated(s.handleSetBotInfo))
 	mux.HandleFunc("POST /v1/bots/export-token", s.authorized(PermissionBotTokenRead, s.handleExportBotToken))
 	mux.HandleFunc("POST /v1/messages/delete", s.authenticated(s.handleDeleteMessages))
 	mux.HandleFunc("POST /v1/messages/delete-history", s.authenticated(s.handleDeleteHistory))
@@ -489,12 +476,74 @@ func (s *Server) handleResolveCryptoInvoice(w http.ResponseWriter, r *http.Reque
 	writeCommandResult(w, result, err)
 }
 
+func (s *Server) handleCryptoPaySettings(w http.ResponseWriter, r *http.Request) {
+	view, err := s.svc.CryptoPaySettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
 func (s *Server) handleSetCryptoPaySettings(w http.ResponseWriter, r *http.Request) {
 	var req admin.CryptoPaySettingsRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	result, err := s.svc.SetCryptoPaySettings(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+func (s *Server) handleCryptoWallet(w http.ResponseWriter, r *http.Request) {
+	view, err := s.svc.CryptoWallet(r.Context(), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+func (s *Server) handleEnableCryptoPay(w http.ResponseWriter, r *http.Request) {
+	var req admin.CryptoPayEnableRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := s.svc.EnableCryptoPay(r.Context(), req)
+	writeCommandResult(w, result, err)
+}
+
+// RecoveryPhraseResponse is the answer of /v1/cryptopay/recovery-phrase:
+// the command result, and the phrase only for a confirmed command that ran
+// now (never for a dry run or a replayed command id).
+type RecoveryPhraseResponse struct {
+	Result         admin.CommandResult `json:"result"`
+	RecoveryPhrase string              `json:"recovery_phrase,omitempty"`
+}
+
+func (s *Server) handleRevealRecoveryPhrase(w http.ResponseWriter, r *http.Request) {
+	var req admin.CommandMeta
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, phrase, err := s.svc.RevealRecoveryPhrase(r.Context(), req)
+	w.Header().Set("Cache-Control", "no-store")
+	status := http.StatusOK
+	if err != nil {
+		status = http.StatusBadRequest
+		phrase = ""
+		if result.CommandID == "" {
+			result = admin.CommandResult{Status: "failed", Message: "command failed", Error: err.Error()}
+		}
+	}
+	writeJSON(w, status, RecoveryPhraseResponse{Result: result, RecoveryPhrase: phrase})
+}
+
+func (s *Server) handleWithdrawCrypto(w http.ResponseWriter, r *http.Request) {
+	var req admin.CryptoWithdrawRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	result, err := s.svc.WithdrawCrypto(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 
@@ -558,15 +607,6 @@ func (s *Server) handleSetUserFlags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.svc.SetUserFlags(r.Context(), req)
-	writeCommandResult(w, result, err)
-}
-
-func (s *Server) handleSetChannelFeedExcluded(w http.ResponseWriter, r *http.Request) {
-	var req admin.SetChannelFeedExcludedRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	result, err := s.svc.SetChannelFeedExcluded(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 
@@ -801,15 +841,6 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := s.svc.DeleteBot(r.Context(), req)
-	writeCommandResult(w, result, err)
-}
-
-func (s *Server) handleSetBotInfo(w http.ResponseWriter, r *http.Request) {
-	var req admin.SetBotInfoRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	result, err := s.svc.SetBotInfo(r.Context(), req)
 	writeCommandResult(w, result, err)
 }
 

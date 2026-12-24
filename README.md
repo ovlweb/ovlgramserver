@@ -2,7 +2,9 @@
   <img src="media/readme/owpengram_splash.png" alt="OwpenGram" width="440">
 </p>
 
-# 🚀 OwpenGram Server
+# OwpenGram O11 Custom
+
+This community fork includes OWallet, Personalise, Mildly, Rose, bot hosting and custom moderation. [Read the release notes](RELEASE.md) for build instructions, upgrade precautions and differences from upstream.
 
 **Your own private messaging server — self-hosted, protocol-compatible, fully yours.**
 
@@ -110,12 +112,9 @@ Come back here when you want that server to be yours.
 
 ## ⚡ Quick Start
 
-**1. Clone the repository**
+**1. Open the source directory**
 
-```bash
-git clone https://github.com/owpengram/owpengram-server.git
-cd owpengram-server
-```
+Extract this release and open the directory containing `go.mod`. Use Go 1.25 or later. The upstream repository does not contain this fork’s custom features.
 
 **2. Run the launcher**
 
@@ -336,16 +335,13 @@ that number back to the email and delivers the code over the same channel as
 login email above (`TELESRV_EMAIL_CODE_DELIVERY_PROVIDER`). The account's
 real, visible phone number is a random-looking short number from
 `TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES` — cosmetic only, never used to route the
-code. The default `0` gives anonymous numbers like `+0 1234 5678`: no country
-code starts with 0, so they can never be someone's real phone, and no client
-mistakes them for Fragment `+888` collectibles. Other prefixes work without any
-client update, but a real country code (e.g. `380`) makes numbers that look
-like, and may equal, real people's phones.
+code — so admins can make freshly signed-up accounts look locally flavored
+(e.g. `888,380,373`) without any client update.
 
 | Variable | Default | Meaning |
 |---|---:|---|
 | `TELESRV_EMAIL_SIGNUP_ENABLE` | `false` | turn the feature on (requires the email delivery channel above to be configured) |
-| `TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES` | `0` | comma-separated prefixes (1-7 digits, a leading `+` is ignored) for the account's cosmetic display number; `0` is the anonymous `+0` range (`0` + 8 digits), any other prefix starting with 0 is rejected |
+| `TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES` | `888` | comma-separated prefixes (1-7 digits, a leading `+` is ignored) for the account's cosmetic display number |
 
 ### 💾 Media storage: local disk or S3/MinIO
 

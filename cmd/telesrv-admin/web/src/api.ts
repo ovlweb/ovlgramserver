@@ -1,3 +1,4 @@
+import type { SignInOverview } from "./types";
 import type {
   PublicBranding,
   AdminConsoleUserList,
@@ -15,9 +16,8 @@ import type {
   StarsLedgerResponse,
   StarsWalletResponse,
   CryptoInvoiceListResponse,
-  CryptoProviderTestResult,
-  CryptoProviderView,
-  PaymentsOverview,
+  CryptoPaySettingsView,
+  CryptoWalletView,
   AccountRatingDetail,
   StarGiftCatalogListResponse,
   StarGiftCollectiblePreview,
@@ -47,9 +47,10 @@ import type {
   CollectibleUsernameDetail,
   CollectibleUsernameListResponse,
   CommandResult,
+  WalletLedgerDay,
+  WalletLedgerEntry,
   ConfigIssue,
   EnvGroup,
-  SignInOverview,
   ServerIdentity,
   ServerStartupLog,
   ServerStatus,
@@ -170,16 +171,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     headers
   });
   const text = await response.text();
-  let data: any = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    // Not the panel's own answer: a reverse proxy in front of it replied with an
-    // HTML page. Say what happened instead of surfacing a JSON syntax error.
-    throw new APIError(response.status, response.status === 413
-      ? "The file is too large for the web server in front of the panel (HTTP 413). Raise its upload limit (nginx: client_max_body_size) or choose a smaller file."
-      : `Unexpected non-JSON response from the server (HTTP ${response.status})`);
-  }
+  const data = text ? JSON.parse(text) : null;
   if (!response.ok) {
     const message = data?.error || data?.Error || data?.message || response.statusText;
     throw new APIError(response.status, message);
@@ -226,6 +218,8 @@ export function errorMessage(error: unknown): string {
 }
 
 export const api = {
+ hosting:<T>(offset:number,q:string)=>request<T>("/api/server/hosting?offset="+offset+"&q="+encodeURIComponent(q)),
+ saveHosting:(body:object)=>request("/api/server/hosting",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}),
   session: () => request<AdminSession>("/api/session"),
   // Reachable before login: the sign-in screen says which server it belongs to.
   publicBranding: () => request<PublicBranding>("/api/public/branding"),
@@ -261,6 +255,8 @@ export const api = {
   collectibleUsername: (id: string) =>
     request<CollectibleUsernameDetail>(`/api/collectible-usernames/${encodeURIComponent(id)}`),
   dashboard: () => request<DashboardResponse>("/api/dashboard"),
+  walletDaily: () => request<WalletLedgerDay[]>("/api/wallet/daily"),
+  walletLedger: (offset: number) => request<{ entries: WalletLedgerEntry[]; has_more: boolean }>(`/api/wallet/ledger?offset=${offset}`),
   dashboardActivity: (range: ActivityRange = "30") =>
     request<DashboardActivity>(`/api/dashboard/activity?range=${encodeURIComponent(range)}`),
   dashboardOnline: () => request<OnlineCurve>("/api/dashboard/online"),
@@ -283,10 +279,8 @@ export const api = {
   premiumPayment: (id: string) => request<PremiumPaymentIntent>(`/api/premium/payments/${encodeURIComponent(id)}`),
   cryptoInvoices: (params: URLSearchParams) =>
     request<CryptoInvoiceListResponse>(`/api/cryptopay/invoices?${params.toString()}`),
-  payments: () => request<PaymentsOverview>("/api/payments"),
-  cryptoProvider: () => request<CryptoProviderView>("/api/cryptopay/provider"),
-  cryptoProviderTest: (body: { api_key?: string; sandbox?: boolean }) =>
-    request<CryptoProviderTestResult>("/api/actions/cryptopay-provider-test", { method: "POST", body: JSON.stringify(body) }),
+  cryptoPaySettings: () => request<CryptoPaySettingsView>("/api/cryptopay/settings"),
+  cryptoWallet: (refresh = false) => request<CryptoWalletView>(`/api/cryptopay/wallet${refresh ? "?refresh=1" : ""}`),
   starsTop: (params: URLSearchParams) => request<StarsTopResponse>(`/api/stars/top?${params.toString()}`),
   starsLedger: (userID: string, params: URLSearchParams) =>
     request<StarsLedgerResponse>(`/api/stars/ledger/${encodeURIComponent(userID)}?${params.toString()}`),

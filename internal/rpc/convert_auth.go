@@ -38,7 +38,7 @@ func (r *Router) currentUserID(ctx context.Context) (int64, bool, error) {
 					if authKeyID, ok := AuthKeyIDFrom(ctx); ok {
 						if cachedUserID, ok := r.positiveCachedAuthUser(authKeyID); ok {
 							r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, cachedUserID)
-							r.announceSessionOnline(ctx, cachedUserID)
+							r.restoredSession(ctx, cachedUserID)
 							return cachedUserID, true, nil
 						}
 					}

@@ -287,3 +287,23 @@ func (s *Service) conferenceInviteLink(slug string) string {
 	}
 	return links.Build(baseURL, "call/"+slug, url.Values{"slug": []string{slug}})
 }
+
+func (s *Service) ListInactiveLiveStoryHosts(ctx context.Context, cutoff, limit int) ([]int64, error) {
+	store, ok := s.store.(interface {
+		ListInactiveLiveStoryHosts(context.Context, int, int) ([]int64, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return store.ListInactiveLiveStoryHosts(ctx, cutoff, limit)
+}
+
+func (s *Service) DiscardUnhostedLiveStory(ctx context.Context, id int64, now int) (domain.GroupCall, []domain.GroupCallParticipant, error) {
+	store, ok := s.store.(interface {
+		DiscardUnhostedLiveStory(context.Context, int64, int) (domain.GroupCall, []domain.GroupCallParticipant, error)
+	})
+	if !ok {
+		return domain.GroupCall{}, nil, domain.ErrGroupCallInvalid
+	}
+	return store.DiscardUnhostedLiveStory(ctx, id, now)
+}

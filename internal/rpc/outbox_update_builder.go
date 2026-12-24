@@ -59,8 +59,9 @@ func (r *Router) BuildOutboxUpdates(ctx context.Context, requests []OutboxUpdate
 			if userIDsByViewer[viewerUserID] == nil {
 				userIDsByViewer[viewerUserID] = make(map[int64]struct{}, len(refs))
 			}
+			// Built-in bots have editable profiles. Project them like other bots.
 			for id := range refs {
-				if _, system := domain.SystemUserByID(id); !system {
+				if id != domain.OfficialSystemUserID {
 					userIDsByViewer[viewerUserID][id] = struct{}{}
 				}
 			}

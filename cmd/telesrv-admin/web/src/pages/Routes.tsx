@@ -19,14 +19,17 @@ import { WallpapersPage } from "./WallpapersPage";
 import { AdminUsersPage } from "./AdminUsersPage";
 import { AuditLogPage } from "./AuditLogPage";
 import { PremiumPlansPage } from "./PremiumPlansPage";
+import { WalletEconomyPage } from "./WalletEconomyPage";
 import { StarsDetailPage } from "./StarsDetailPage";
 import { StarsPage } from "./StarsPage";
-import { PaymentsPage } from "./PaymentsPage";
+import { CryptoPaymentsPage } from "./CryptoPaymentsPage";
 import { AccountRatingDetailPage } from "./AccountRatingDetailPage";
 import { AccountRatingsPage } from "./AccountRatingsPage";
 import { StarGiftCatalogPage } from "./StarGiftCatalogPage";
 import { GiveGiftsPage } from "./GiveGiftsPage";
+import { AdCampaignsPage } from "./AdCampaignsPage";
 import { ServerSettingsPage } from "./ServerSettingsPage";
+import { HostingPage } from "./HostingPage";
 import { ModerationCaseDetailPage } from "./ModerationCaseDetailPage";
 import { ModerationCasesPage } from "./ModerationCasesPage";
 import { StoragePage } from "./StoragePage";
@@ -147,6 +150,7 @@ export function Routes({ route, navigate }: { route: RouteState; navigate: Navig
   if (route.path === "/bots") {
     return gate(permissionBotsRead, <BotsPage navigate={navigate} />);
   }
+  if(route.path==="/serverless")return gate(permissionServerManage,<HostingPage/>);
   if (route.path === "/attach-menu") {
     return gate(permissionBotsRead, <AttachMenuBotsPage navigate={navigate} />);
   }
@@ -181,6 +185,12 @@ export function Routes({ route, navigate }: { route: RouteState; navigate: Navig
   if (route.path === "/premium") {
     return gate(permissionPremiumManage, <PremiumPlansPage />);
   }
+  if (route.path === "/ad-campaigns") {
+    return gate(permissionServerManage, <AdCampaignsPage />);
+  }
+  if (route.path === "/test-gram") {
+    return gate(permissionPremiumManage, <WalletEconomyPage />);
+  }
   if (starsUserID) {
     return gate(permissionStarsRead, <StarsDetailPage userID={starsUserID} navigate={navigate} />);
   }
@@ -189,7 +199,7 @@ export function Routes({ route, navigate }: { route: RouteState; navigate: Navig
   }
   // /crypto-payments is the section's old address (bookmarks).
   if (route.path === "/payments" || route.path === "/crypto-payments") {
-    return gate(permissionStarsRead, <PaymentsPage navigate={navigate} />);
+    return gate(permissionStarsRead, <CryptoPaymentsPage navigate={navigate} />);
   }
   if (accountRatingUserID) {
     return gate(permissionRatingsRead, <AccountRatingDetailPage userID={accountRatingUserID} navigate={navigate} />);

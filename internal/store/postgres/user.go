@@ -654,6 +654,16 @@ func (s *UserStore) SetSupport(ctx context.Context, userID int64, support bool) 
 	return userFromModel(row), nil
 }
 
+func (s *UserStore) FactChecker(ctx context.Context, id int64) (bool, error) {
+	var allowed bool
+	err := s.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND fact_checker AND deleted_at IS NULL)", id).Scan(&allowed)
+	return allowed, err
+}
+func (s *UserStore) SetFactChecker(ctx context.Context, id int64, enable bool) error {
+	var changed int64
+	return s.db.QueryRow(ctx, "UPDATE users SET fact_checker=$2,updated_at=now() WHERE id=$1 AND deleted_at IS NULL AND NOT is_bot RETURNING id", id, enable).Scan(&changed)
+}
+
 // SetScamFake 设置/取消用户的 scam 与 fake 标记（bot 复用同一路径）。
 func (s *UserStore) SetScamFake(ctx context.Context, userID int64, scam, fake bool) (domain.User, error) {
 	if scam && fake {
@@ -875,10 +885,24 @@ func (s *UserStore) UpdateEmojiStatusWithEvent(ctx context.Context, userID int64
 }
 
 func updateEmojiStatusRow(ctx context.Context, db sqlcgen.DBTX, q *sqlcgen.Queries, userID int64, status domain.UserEmojiStatus, params sqlcgen.UpdateUserEmojiStatusParams) (sqlcgen.User, error) {
-	// telesrv has no collectible-gift ownership left to verify against, so a
-	// collectible emoji status can never be legitimately set.
 	if !status.Collectible.Empty() {
-		return sqlcgen.User{}, domain.ErrEmojiStatusCollectibleInvalid
+		var lockedID int64
+		if err := db.QueryRow(ctx, `
+SELECT id FROM unique_star_gifts WHERE id=$1 FOR UPDATE`, status.Collectible.CollectibleID).Scan(&lockedID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return sqlcgen.User{}, domain.ErrEmojiStatusCollectibleInvalid
+			}
+			return sqlcgen.User{}, err
+		}
+		gift, found, err := NewStarGiftStore(db).UniqueByID(ctx, lockedID)
+		if err != nil {
+			return sqlcgen.User{}, err
+		}
+		expected, valid := domain.CollectibleEmojiStatus(gift)
+		if !found || !valid || gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) ||
+			gift.Burned || gift.OwnerAddress != "" || expected != status.Collectible {
+			return sqlcgen.User{}, domain.ErrEmojiStatusCollectibleInvalid
+		}
 	}
 	return q.UpdateUserEmojiStatus(ctx, params)
 }

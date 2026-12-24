@@ -413,7 +413,7 @@
 
   function api(base, method, path, body) {
     var opts = { method: method, headers: { 'Authorization': 'tma ' + initData }, credentials: 'omit', cache: 'no-store' };
-    if (body !== undefined) {
+    if (body instanceof Blob) { opts.body=body; } else if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
     }
@@ -422,7 +422,7 @@
         var data = {};
         try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
         if (!res.ok) {
-          var err = new Error(data.message || ('Request failed (' + res.status + ')'));
+          var err = new Error((window.translateUI?window.translateUI(data.message):data.message) || ('Request failed (' + res.status + ')'));
           err.code = data.error || 'HTTP_' + res.status;
           err.status = res.status;
           throw err;

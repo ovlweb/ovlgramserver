@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// UserOnlineTTL is shared by presence and the Overview samplers.
+const UserOnlineTTL = 90 * time.Second
+
 // ErrEmojiStatusCollectibleInvalid is returned when a collectible emoji-status
 // snapshot fails EmojiStatusCollectible.Valid() -- partial/malformed rather
 // than either fully empty or fully populated.

@@ -23,7 +23,12 @@ import (
 	"telesrv/internal/publicstats"
 )
 
+type PageReader interface {
+	PublicPage(context.Context, string) (int64, *domain.PersonalPage)
+}
 type Config struct {
+	Personalise       http.Handler
+	Pages             PageReader
 	Addr              string
 	PublicBaseURL     string
 	AppScheme         string
@@ -52,7 +57,8 @@ type Config struct {
 	// MapTiles serves GET /maptiles/{z}/{x}/{y}.png (internal/maptiles). The
 	// app config advertises it under PublicBaseURL, which the reverse proxy
 	// forwards to this listener. Optional.
-	MapTiles http.Handler
+	FragmentWallet http.Handler
+	MapTiles       http.Handler
 	// MiniApps serves /miniapps/... (internal/miniapps): the built-in bots'
 	// Mini App pages and their APIs. The menu buttons point at it under
 	// PublicBaseURL. It sets its own security headers (the pages must be
@@ -212,6 +218,7 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 	h := &handler{
 		stickerSets:   cfg.StickerSets,
 		users:         cfg.Users,
+		pages:         cfg.Pages,
 		channels:      cfg.Channels,
 		privacy:       cfg.Privacy,
 		photos:        cfg.Photos,
@@ -260,9 +267,23 @@ func newHandler(cfg Config, logger *zap.Logger) (http.Handler, error) {
 		mux.Handle("GET /js/telegram-widget.js", cfg.TelegramLogin)
 		mux.Handle("POST /telegram-widget/resolve", cfg.TelegramLogin)
 	}
+	if cfg.Personalise != nil {
+		mux.Handle("GET /_apps/personalise/{$}", cfg.Personalise)
+		mux.Handle("POST /_apps/personalise/{$}", cfg.Personalise)
+	}
+	if cfg.FragmentWallet != nil {
+		wallet := http.StripPrefix("/fragment-wallet", cfg.FragmentWallet)
+		mux.Handle("GET /fragment-wallet/{$}", wallet)
+		mux.Handle("GET /fragment-wallet/wallet.js", wallet)
+		mux.Handle("GET /fragment-wallet/wallet.css", wallet)
+		mux.Handle("GET /fragment-wallet/locale", wallet)
+		mux.Handle("GET /fragment-wallet/stream", wallet)
+		mux.Handle("POST /fragment-wallet/api/wallet", wallet)
+	}
 	if cfg.MapTiles != nil {
 		mux.Handle("GET /maptiles/{z}/{x}/{file}", cfg.MapTiles)
 	}
+	mux.HandleFunc("GET /nft/username/{username}", h.usernameLink)
 	if cfg.Terms != nil {
 		mux.Handle("GET /tos", cfg.Terms)
 		mux.Handle("GET /tos/{$}", cfg.Terms)
@@ -322,6 +343,7 @@ func miniAppsRoute(next, miniApps http.Handler) http.Handler {
 type handler struct {
 	stickerSets   StickerSetResolver
 	users         UsernameResolver
+	pages         PageReader
 	channels      PublicChannelResolver
 	privacy       AnonymousPrivacyResolver
 	photos        ProfilePhotoResolver
@@ -529,11 +551,24 @@ func (h *handler) usernameLink(w http.ResponseWriter, r *http.Request) {
 		legacy := schemeURLValues("tg", "resolve", params)
 		data.WebURL = template.URL(publicWebAppURL(h.webBaseURL, legacy))
 	}
+	if h.pages != nil && peer.kind == publicPeerUser {
+		id, page := h.pages.PublicPage(r.Context(), username)
+		data.Minted = id > 0 && id == peer.id
+		if data.Minted && page != nil {
+			data.Custom = page
+			if page.Bio != "" {
+				data.AboutText = page.Bio
+				data.Description = page.Bio
+			}
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
+	}
 	if peer.hasPhoto {
 		data.PhotoURL = h.publicAvatarURL(peer.username, peer.photo.ID)
+		data.AvatarPath = strings.TrimPrefix(data.PhotoURL, h.publicBaseURL)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
+	w.Header().Set("Cache-Control", "no-cache")
 	if err := usernameLandingTemplate.Execute(w, data); err != nil {
 		h.logger.Error("Render public username page failed", zap.String("username", peer.username), zap.Error(err))
 	}
@@ -831,6 +866,21 @@ func (h *handler) resolvePublicPeer(ctx context.Context, username string) (publi
 	}
 	if chOK {
 		return h.publicChannelPeer(ctx, username, ch)
+	}
+	if h.pages != nil {
+		if id, _ := h.pages.PublicPage(ctx, username); id > 0 {
+			if users, ok := h.users.(interface {
+				ByID(context.Context, int64) (domain.User, bool, error)
+			}); ok {
+				u, found, err := users.ByID(ctx, id)
+				if err != nil {
+					return publicPeer{}, false, err
+				}
+				if found && !u.Bot {
+					return h.publicUserPeer(ctx, username, u)
+				}
+			}
+		}
 	}
 	return publicPeer{}, false, nil
 }
@@ -1320,6 +1370,9 @@ type pageData struct {
 }
 
 type usernamePageData struct {
+	AvatarPath   string
+	Minted       bool
+	Custom       *domain.PersonalPage
 	AppName      string
 	AppInitial   string
 	Title        string
@@ -1608,19 +1661,52 @@ var usernameLandingTemplate = template.Must(template.New("username-landing").Par
   <meta name="twitter:description" content="{{.Description}}">
   {{if .PhotoURL}}<meta name="twitter:image" content="{{.PhotoURL}}">{{end}}
   <style>` + publicPageStyleSheet + `
-    .extra{color:var(--muted); font-size:14px; margin-top:2px}
+:root{--ink:white;--body:#dae7ff;--muted:#a6bee1;--tone:211;--surface:#0d162b;--line:#ffffff20;--accent:#6bbcff}
+body{background:#040814;color:var(--body);min-height:100svh;height:auto;overflow-x:hidden}
+header,main{position:relative}header{padding:24px 5%}main{padding:28px 16px 70px}
+.brand svg{width:29px;height:29px}.btn-ghost{background:#ffffff09;color:white;border:1px solid #ffffff27}
+.card{background:linear-gradient(150deg,#152744db,#080f20ea);border:1px solid #ffffff22;border-radius:32px;box-shadow:0 30px 80px #0006;backdrop-filter:blur(22px)}
+.name{font-size:clamp(26px,6vw,34px);letter-spacing:-.045em}
+.sub{color:hsl(var(--tone) 95% 79%)}.extra{color:var(--muted);font-size:14px;margin-top:6px}
+.btn-primary{min-height:48px;border-radius:16px;background:linear-gradient(125deg,hsl(var(--tone) 92% 55%),hsl(calc(var(--tone) + 19) 80% 55%));color:white;box-shadow:0 8px 30px hsl(var(--tone) 95% 48% / .18)}
+.skyline{position:fixed;inset:0;pointer-events:none;overflow:hidden;background:radial-gradient(ellipse at 50% 32%,hsl(var(--tone) 87% 23%),transparent 63%)}
+.skyline canvas{width:100%;height:76%;position:absolute;top:5%;filter:hue-rotate(calc((var(--tone) - 211)*1deg));opacity:.34;mask-image:linear-gradient(transparent,black 22%,black 75%,transparent)}
+.minted{--tone:258}.mint{--tone:163;background-color:#074644}.mint .btn-primary{color:#082233}.peach{--tone:349}.night{--tone:222}
+.minted canvas{opacity:.95}.minted .card{max-width:465px;background:linear-gradient(155deg,hsl(var(--tone) 60% 26% / .74),#070b19e8 75%);border-color:hsl(var(--tone) 88% 76% / .36)}
+.minted .avatar-wrap:before{content:"";position:absolute;inset:-6px;border-radius:50%;background:conic-gradient(from 90deg,#fff,transparent 34%,hsl(var(--tone) 95% 68%),transparent 74%,#fff)}
+@media(prefers-reduced-motion:no-preference){.minted .avatar-wrap:before{animation:orbit 9s linear infinite}}
+@keyframes orbit{to{transform:rotate(360deg)}}
+.collectible{margin:0 auto 24px;display:flex;gap:8px;align-items:center;justify-content:center;font:600 10px ui-monospace,monospace;letter-spacing:.2em;text-transform:uppercase;color:hsl(var(--tone) 95% 82%)}
+.collectible:before{content:"✦";font-size:16px}
+.page-link{display:flex;justify-content:space-between;margin:10px 0;padding:14px 17px;border:1px solid #ffffff15;border-radius:16px;background:#ffffff0c;color:white;overflow-wrap:anywhere;gap:8px}
+.page-link:hover{background:#fff2;transform:translateY(-2px)}.page-link small{font-size:11px;opacity:.8}
+.aurora .skyline{background:radial-gradient(ellipse at 18% 30%,hsl(var(--tone) 90% 42%),transparent 53%),radial-gradient(ellipse at 88% 72%,hsl(calc(var(--tone) + 60) 86% 39%),transparent 55%)}
+.aurora canvas{opacity:.4;filter:blur(6px)}.aurora .page-link{border-radius:999px}
+.prism .skyline:after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(116deg,#fff1,transparent 12%,#fff1 12.1%);mask-image:linear-gradient(170deg,black,transparent)}
+.prism .card,.prism .page-link,.prism .btn{border-radius:12px}.prism .avatar-wrap,.prism .avatar,.prism .avatar-wrap:before{border-radius:30%}.prism .avatar-wrap:before{animation:none}
+@keyframes arrive{from{opacity:0;transform:translateY(14px) scale(.985)}}
+@keyframes breathe{to{transform:translateY(-7px)}}
+@media(prefers-reduced-motion:no-preference){
+ header,main,.sheet,#hero,#activity li,.collection li{animation:arrive .52s cubic-bezier(.2,.7,.25,1) both}
+ button,.btn,.page-link{transition:transform .2s,background-color .2s,box-shadow .2s}
+ button:active,.btn:active,.page-link:active{transform:scale(.965)}
+ .beacon,#monogram,#card-art{animation:breathe 4s ease-in-out infinite alternate}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
   </style>
 </head>
-<body>` + publicBgOrbsMarkup + `
+<body class="{{if .Minted}}minted{{end}} {{with .Custom}}{{.Theme}} {{.Design}}{{end}}">
+<div class="skyline" aria-hidden="true"><canvas></canvas></div>
   <header>
     <a class="brand" href="{{.HomeURL}}" aria-label="{{.AppName}} home">
-      <img src="/_public/assets/logo.png" alt="{{.AppName}}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="white" d="M1.5 10.2C8.6 7.1 13.3 5.1 15.7 4.1c6.8-2.8 7.9-3.1 7.5.1-.5 4.2-2.1 13.5-2.7 16-.5 2.3-1.7 2.1-3.3 1l-7-4.8c-1.7-1.1-.8-2 .2-2.9l7.4-7c.4-.4.1-.6-.3-.4L7 13c-.9.6-1.6.6-2.6.3l-3.1-1c-1.6-.5-1.5-1.3.2-2.1Z"/></svg>
       <span>{{.AppName}}</span>
     </a>
     <a class="btn btn-ghost" href="{{.DownloadURL}}">Download</a>
   </header>
   <main>
     <div class="card">
+      {{if .Minted}}<div class="collectible">Collectible username</div>{{end}}
       <div class="avatar-wrap">
         <svg class="avatar" viewBox="0 0 124 124" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
           <defs><linearGradient id="ag" x1="0" y1="0" x2="0" y2="1">
@@ -1630,7 +1716,7 @@ var usernameLandingTemplate = template.Must(template.New("username-landing").Par
           <text x="62" y="64" text-anchor="middle" dominant-baseline="central"
                 font-family="'Plus Jakarta Sans',Arial,sans-serif" font-size="46" font-weight="700" fill="#fff">{{.Initials}}</text>
         </svg>
-        {{if .PhotoURL}}<img class="avatar avatar-photo" src="{{.PhotoURL}}" alt="" loading="eager" onerror="this.remove()">{{end}}
+        {{if .PhotoURL}}<img class="avatar avatar-photo" src="{{if .AvatarPath}}{{.AvatarPath}}{{else}}{{.PhotoURL}}{{end}}" alt="" loading="eager" onerror="this.remove()">{{end}}
       </div>
       <div class="name">
         <span>{{.Title}}</span>
@@ -1639,12 +1725,14 @@ var usernameLandingTemplate = template.Must(template.New("username-landing").Par
       {{if .Username}}<div class="sub">@{{.Username}}</div>{{end}}
       {{if .Extra}}<div class="extra">{{.Extra}}</div>{{end}}
       {{if .AboutText}}<div class="about">{{.AboutText}}</div>{{end}}
+ {{with .Custom}}{{range .Links}}<a class="page-link" href="{{.URL}}" rel="noopener noreferrer nofollow">{{.Label}}<span>↗</span></a>{{end}}
+ {{if .Ad.URL}}<a class="page-link" href="{{.Ad.URL}}" rel="noopener noreferrer sponsored"><small>Ad</small>{{.Ad.Label}} ↗</a>{{end}}{{end}}
       <div class="actions">
         <a class="btn btn-primary" href="{{.AppURL}}">{{.ButtonLabel}}</a>
         {{if .WebURL}}<a class="btn btn-ghost" href="{{.WebURL}}">Open in Web</a>{{end}}
       </div>
     </div>
-  </main>` + publicBgIconsScript + `
+  </main><script>` + profileSky + `</script>
 </body>
 </html>
 `))

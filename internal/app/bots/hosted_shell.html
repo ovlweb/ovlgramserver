@@ -1,0 +1,139 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Mini App</title>
+<style>
+body{margin:0;background:#101923;color:#e4eafa;font:15px system-ui}
+iframe{display:block;width:100%;height:100vh;height:100dvh;border:0}
+#status{position:absolute;bottom:12px;left:12px;right:12px;background:#21334a;padding:12px;border-radius:12px}
+</style>
+<iframe title="Hosted Mini App" sandbox="allow-scripts allow-downloads" allow="fullscreen"></iframe>
+<div role="status" id="status" hidden></div>
+<script>
+'use strict';
+(async function(){
+  const frame=document.querySelector('iframe'), status=document.getElementById('status');
+  const warn=text=>{status.hidden=false;status.textContent=text};
+  // The host chooses the storage namespace. No request from a frame can choose a bot.
+  const scope='owp:hosted:v1:'+location.pathname;
+  const maxText=262144;
+  let saved='{}', writable=false;
+  try {
+    const value=localStorage.getItem(scope);
+    if(value && value.length<=maxText) saved=value;
+    writable=true;
+  } catch {warn('Local storage is unavailable. Changes may be lost on close.')}
+  // Use one read/write transaction for each mutation so concurrent tabs share one quota.
+  let db;
+  async function files(action,key,blob){
+    if(typeof key!=='string'||!key||key.length>160)throw Error('Invalid file name');
+    if(action==='put'&&!(blob instanceof Blob))throw Error('Expected a Blob');
+    if(!db)db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open('owp-hosted-files-v1',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore('projects');
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>resolve(req.result);
+    });
+    return new Promise((resolve,reject)=>{
+      const tx=db.transaction('projects',action==='get'?'readonly':'readwrite');
+      const store=tx.objectStore('projects'), read=store.get(scope);
+      let result;
+      tx.oncomplete=()=>resolve(result);
+      tx.onabort=()=>reject(tx.error||Error('Storage unavailable'));
+      read.onsuccess=()=>{
+        const items=read.result||new Map();
+        if(action==='get'){result=items.get(key)??null;return}
+        if(action==='remove')items.delete(key);
+        else if(action==='put')items.set(key,blob);
+        else {reject(Error('Unknown operation'));return}
+        let bytes=0;
+        for(const file of items.values())bytes+=file.size;
+        if(items.size>128||bytes>64*1024*1024){reject(Error('Project storage quota exceeded'));return}
+        store.put(items,scope);
+      };
+    });
+  }
+
+  // This function is serialized and runs only inside the opaque sandbox.
+  function install(snapshot,limit){
+    const channel=new MessageChannel(), port=channel.port1;
+    parent.postMessage('owp:storage','*',[channel.port2]);
+    let seq=0;
+    const pending=new Map();
+    port.onmessage=({data:{id,error,result}})=>{
+      const task=pending.get(id); if(!task)return;
+      pending.delete(id);
+      if(error)task.reject(Error(error));else task.resolve(result);
+    };
+    function request(action,key,blob){
+      return new Promise((resolve,reject)=>{
+        const id=++seq;
+        port.postMessage({id,action,key,blob});
+        pending.set(id,{resolve,reject});
+      });
+    }
+    let data=Object.assign(Object.create(null),JSON.parse(snapshot));
+    function commit(next){
+      const value=JSON.stringify(next);
+      if(value.length>limit)throw new DOMException('Storage quota exceeded','QuotaExceededError');
+      data=next;
+      port.postMessage({action:'save',value});
+    }
+    const api={
+      get length(){return Object.keys(data).length},
+      key:i=>Object.keys(data)[i]??null,
+      getItem:key=>data[String(key)]??null,
+      setItem(key,value){commit(Object.assign(Object.create(null),data,{[String(key)]:String(value)}))},
+      removeItem(key){const next=Object.assign(Object.create(null),data);delete next[key];commit(next)},
+      clear(){commit(Object.create(null))}
+    };
+    const storage=new Proxy(api,{
+      get:(target,key)=>key in target?target[key]:data[key],
+      set(target,key,v){target.setItem(key,v);return true},
+      deleteProperty(target,key){target.removeItem(key);return true},
+      ownKeys:()=>Object.keys(data),
+      getOwnPropertyDescriptor:(_,key)=>key in data?{configurable:true,enumerable:true,value:data[key]}:undefined
+    });
+    Object.defineProperty(window,'localStorage',{value:storage});
+    window.OwpFiles=Object.freeze({
+      put:(name,blob)=>request('put',name,blob),
+      get:name=>request('get',name),
+      remove:name=>request('remove',name),
+      flush:()=>request('flush')
+    });
+  }
+
+  function connect(event){
+    if(event.source!==frame.contentWindow||event.origin!=='null'||event.data!=='owp:storage'||event.ports.length!==1)return;
+    removeEventListener('message',connect);
+    const port=event.ports[0];
+    port.onmessage=async({data})=>{
+      if(!data||typeof data!=='object')return;
+      const {id,action,key,blob,value}=data;
+      if(action==='save'){
+        if(typeof value!=='string'||value.length>maxText)return;
+        try{
+          const parsed=JSON.parse(value);
+          if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||Object.values(parsed).some(v=>typeof v!=='string'))return;
+          localStorage.setItem(scope,value);
+          writable=true;status.hidden=true;
+        }catch{writable=false;warn('Could not save changes. Free up browser storage.')}
+        return;
+      }
+      if(!Number.isSafeInteger(id))return;
+      try{
+        if(action==='flush'&&!writable)throw Error('Local storage unavailable');
+        const result=action==='flush'?true:await files(action,key,blob);
+        port.postMessage({id,result});
+      }catch(error){port.postMessage({id,error:error.message})}
+    };
+  }
+  addEventListener('message',connect);
+  const res=await fetch('index.html',{credentials:'omit',redirect:'error'});
+  if(!res.ok)throw Error('Mini App unavailable');
+  const page=await res.text();
+  const args=JSON.stringify(saved).replace(/</g,'\\u003c');
+  // Only assign untrusted HTML to the sandboxed frame, never the host DOM.
+  frame.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="frame-src \'none\'"><script>('+install.toString()+')('+args+','+maxText+')<\/script>'+page;
+})().catch(()=>{document.getElementById('status').hidden=false;document.getElementById('status').textContent='Could not open this Mini App.'});
+</script>

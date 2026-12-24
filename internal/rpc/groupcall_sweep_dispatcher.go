@@ -69,6 +69,14 @@ func (d *GroupCallSweepDispatcher) DispatchOnce(ctx context.Context) {
 		if d.router.deps.SFU != nil {
 			_ = d.router.deps.SFU.Leave(ctx, mut.Call.ID, mut.Participant.UserID, sfu.EndpointMain)
 		}
+		if mut.Call.LiveStory() {
+			if mut.Participant.UserID == mut.Call.CreatorUserID {
+				d.discardUnhostedLiveStory(ctx, mut.Call.ID, int(now.Unix()))
+			} else {
+				d.router.groupCallMutationFanout(ctx, domain.Channel{}, mut)
+			}
+			continue
+		}
 		if mut.Call.Conference() {
 			d.router.groupCallMutationFanout(ctx, domain.Channel{}, mut)
 			d.log.Info("conference call participant swept",
@@ -86,6 +94,31 @@ func (d *GroupCallSweepDispatcher) DispatchOnce(ctx context.Context) {
 			zap.Int64("call_id", mut.Call.ID),
 			zap.Int64("user_id", mut.Participant.UserID))
 	}
+	if live, ok := d.router.deps.GroupCalls.(interface {
+		ListInactiveLiveStoryHosts(context.Context, int, int) ([]int64, error)
+	}); ok {
+		ids, err := live.ListInactiveLiveStoryHosts(ctx, int(now.Add(-2*d.checkTTL).Unix()), d.batch)
+		if err != nil {
+			d.log.Warn("list live stories without a host", zap.Error(err))
+		}
+		for _, id := range ids {
+			d.discardUnhostedLiveStory(ctx, id, int(now.Unix()))
+		}
+	}
+}
+
+func (d *GroupCallSweepDispatcher) discardUnhostedLiveStory(ctx context.Context, id int64, now int) {
+	live, ok := d.router.deps.GroupCalls.(interface {
+		DiscardUnhostedLiveStory(context.Context, int64, int) (domain.GroupCall, []domain.GroupCallParticipant, error)
+	})
+	if !ok {
+		return
+	}
+	call, viewers, err := live.DiscardUnhostedLiveStory(ctx, id, now)
+	if err != nil {
+		return
+	}
+	d.router.finishLiveStory(ctx, call.CreatorUserID, call, viewers, now)
 }
 
 // channelForGroupCall 取通话所属频道行（推送 hydration 用）。

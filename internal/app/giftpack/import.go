@@ -82,6 +82,7 @@ func Import(ctx context.Context, svc Service, manifest Manifest, assets AssetRes
 		}
 	}
 
+	animations := newImportAnimations(svc, assets, manifest)
 	result := ImportResult{PackName: manifest.PackName}
 	for _, spec := range manifest.Gifts {
 		if only != nil && !only[spec.Title] {
@@ -94,7 +95,7 @@ func Import(ctx context.Context, svc Service, manifest Manifest, assets AssetRes
 			result.Gifts = append(result.Gifts, outcome)
 			continue
 		}
-		bundle, err := buildBundle(svc, spec, assets)
+		bundle, err := buildBundle(animations, spec)
 		if err != nil {
 			outcome.Status, outcome.Error = "failed", err.Error()
 			result.Gifts = append(result.Gifts, outcome)
@@ -166,23 +167,23 @@ func createWithFreeSlugPrefix(ctx context.Context, svc Service, bundle domain.St
 	}
 }
 
-func buildBundle(prep Preparer, spec GiftSpec, assets AssetResolver) (domain.StarGiftCatalogBundleWrite, error) {
-	baseData, err := assets.Open(spec.BaseAnimation)
-	if err != nil {
-		return domain.StarGiftCatalogBundleWrite{}, err
-	}
-	baseAnim, err := prep.PrepareAnimation(spec.BaseAnimation, baseData)
+func buildBundle(animations *importAnimations, spec GiftSpec) (domain.StarGiftCatalogBundleWrite, error) {
+	baseAnim, err := animations.prepare(spec.BaseAnimation)
 	if err != nil {
 		return domain.StarGiftCatalogBundleWrite{}, fmt.Errorf("gift %q: base animation: %w", spec.Title, err)
 	}
 	bundle := domain.StarGiftCatalogBundleWrite{
 		Catalog: domain.StarGiftCatalogWrite{
+			PeerColorAvailable:   spec.Upgrade != nil,
 			Title:                spec.Title,
 			Stars:                spec.Stars,
 			ConvertStars:         spec.ConvertStars,
 			Enabled:              true,
 			Animation:            baseAnim,
 			Limited:              spec.Limited,
+			SoldOut:              spec.SoldOut,
+			FirstSaleDate:        spec.FirstSaleDate,
+			LastSaleDate:         spec.LastSaleDate,
 			Birthday:             spec.Birthday,
 			RequirePremium:       spec.RequirePremium,
 			SupportOnly:          spec.SupportOnly,
@@ -200,11 +201,11 @@ func buildBundle(prep Preparer, spec GiftSpec, assets AssetResolver) (domain.Sta
 	if spec.Upgrade == nil {
 		return bundle, nil
 	}
-	models, err := buildAttributes(prep, spec.Title, domain.StarGiftCollectibleModel, spec.Upgrade.Models, assets)
+	models, err := buildAttributes(animations, spec.Title, domain.StarGiftCollectibleModel, spec.Upgrade.Models)
 	if err != nil {
 		return domain.StarGiftCatalogBundleWrite{}, err
 	}
-	patterns, err := buildAttributes(prep, spec.Title, domain.StarGiftCollectiblePattern, spec.Upgrade.Patterns, assets)
+	patterns, err := buildAttributes(animations, spec.Title, domain.StarGiftCollectiblePattern, spec.Upgrade.Patterns)
 	if err != nil {
 		return domain.StarGiftCatalogBundleWrite{}, err
 	}
@@ -224,14 +225,10 @@ func buildBundle(prep Preparer, spec GiftSpec, assets AssetResolver) (domain.Sta
 	return bundle, nil
 }
 
-func buildAttributes(prep Preparer, giftTitle string, kind domain.StarGiftCollectibleAttributeKind, specs []AttrSpec, assets AssetResolver) ([]domain.StarGiftCollectibleAttribute, error) {
+func buildAttributes(animations *importAnimations, giftTitle string, kind domain.StarGiftCollectibleAttributeKind, specs []AttrSpec) ([]domain.StarGiftCollectibleAttribute, error) {
 	out := make([]domain.StarGiftCollectibleAttribute, 0, len(specs))
 	for i, a := range specs {
-		data, err := assets.Open(a.Animation)
-		if err != nil {
-			return nil, err
-		}
-		anim, err := prep.PrepareAnimation(a.Animation, data)
+		anim, err := animations.prepare(a.Animation)
 		if err != nil {
 			return nil, fmt.Errorf("gift %q: %s %q: %w", giftTitle, kind, a.Name, err)
 		}

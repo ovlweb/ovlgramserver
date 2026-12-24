@@ -36,6 +36,9 @@ const (
 
 // ClientOffer 解析自 phone.joinGroupCall / joinGroupCallPresentation 的上行 params JSON。
 type ClientOffer struct {
+	// ListenOnly prevents incoming RTP from being relayed to the room.
+	ListenOnly        bool
+	RecordLiveStory   bool
 	AudioSSRC         uint32
 	Ufrag             string
 	Pwd               string

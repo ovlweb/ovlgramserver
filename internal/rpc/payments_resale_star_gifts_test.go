@@ -72,3 +72,36 @@ func TestGetResaleStarGiftsAttributesHashSharesFlag(t *testing.T) {
 		})
 	}
 }
+
+type nativeListing struct {
+	*resaleRPCService
+	gift domain.UniqueStarGift
+}
+
+func (s *nativeListing) UniqueBySlug(ctx context.Context, slug string) (domain.UniqueStarGift, bool, error) {
+	return s.gift, slug == s.gift.Slug, nil
+}
+func (s *nativeListing) SetListing(ctx context.Context, req domain.StarGiftListingRequest) (domain.UniqueStarGift, error) {
+	s.gift.ResellAmount = req.Amount
+	return s.gift, nil
+}
+func TestNativeResellGRAM(t *testing.T) {
+	svc := &nativeListing{resaleRPCService: &resaleRPCService{}, gift: domain.UniqueStarGift{ID: 9, GiftID: 77, Slug: "night-1", Owner: domain.Peer{Type: domain.PeerTypeUser, ID: 123}}}
+	r := New(Config{DC: 2}, Deps{Gifts: svc}, zaptest.NewLogger(t), clock.System)
+	req := &tg.PaymentsUpdateStarGiftPriceRequest{Stargift: &tg.InputSavedStarGiftSlug{Slug: "night-1"}, ResellAmount: &tg.StarsTonAmount{Amount: 1250000000}}
+	if _, err := r.onPaymentsUpdateStarGiftPrice(WithUserID(context.Background(), 124), req); err == nil {
+		t.Fatal("non-owner changed price")
+	}
+	ctx := WithUserID(context.Background(), 123)
+	if _, err := r.onPaymentsUpdateStarGiftPrice(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	gift := tgUniqueStarGift(svc.gift)
+	if !gift.ResaleTonOnly || len(gift.ResellAmount) != 2 || gift.ResellAmount[0].(*tg.StarsAmount).Amount <= 0 || gift.ResellAmount[1].(*tg.StarsTonAmount).Amount != 1250000000 {
+		t.Fatal("incorrect native amounts")
+	}
+	req.ResellAmount = &tg.StarsAmount{}
+	if _, err := r.onPaymentsUpdateStarGiftPrice(ctx, req); err != nil || svc.gift.ResellAmount != nil {
+		t.Fatal("remove listing", err)
+	}
+}

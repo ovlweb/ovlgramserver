@@ -26,6 +26,7 @@ import (
 	"telesrv/internal/hoststats"
 	"telesrv/internal/identity"
 	"telesrv/internal/procctl"
+	"telesrv/internal/testwallet"
 	"telesrv/internal/updatecheck"
 	"telesrv/internal/version"
 )
@@ -75,9 +76,7 @@ func newServer(cfg uiConfig, read *readStore, hostStats *hoststats.Poller) (*ser
 		updates:   updatecheck.New(cfg.UpdateCheckEnabled, version.Release, ""),
 		stats:     newStatsCaches(read),
 		services: newServiceMonitor(cfg.ServiceProbes, probeDeps{
-			Ping:           read.ping(),
-			SpeechModels:   read.speechModels(),
-			CryptoProvider: read.cryptoProvider(),
+			Ping: read.ping(),
 		}),
 	}, nil
 }
@@ -168,6 +167,9 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/set-frozen", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleSetAccountFrozenAPI)))
 	mux.Handle("POST /api/actions/grant-premium", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleGrantPremiumAPI)))
 	mux.Handle("POST /api/actions/grant-stars", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleGrantStarsAPI)))
+	mux.Handle("POST /api/actions/credit-test-grams", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleTestGramCreditAPI)))
+	mux.Handle("GET /api/wallet/ledger", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleWalletLedgerAPI)))
+	mux.Handle("GET /api/wallet/daily", s.scopedRoute(permissionDashboardRead, http.HandlerFunc(s.handleWalletDailyAPI)))
 	mux.Handle("POST /api/actions/debit-stars", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleDebitStarsAPI)))
 	mux.Handle("POST /api/actions/grant-stars-all", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleGrantStarsAllAPI)))
 	mux.Handle("POST /api/actions/delete-account", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleDeleteAccountAPI)))
@@ -184,21 +186,17 @@ func (s *server) routes() http.Handler {
 	mux.Handle("GET /api/cryptopay/invoices", s.scopedRoute(permissionStarsRead, http.HandlerFunc(s.handleCryptoInvoicesAPI)))
 	mux.Handle("POST /api/actions/cryptopay-credit", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoCreditAPI)))
 	mux.Handle("POST /api/actions/cryptopay-resolve", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoResolveAPI)))
+	mux.Handle("GET /api/cryptopay/settings", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPaySettingsAPI)))
+	mux.Handle("GET /api/cryptopay/wallet", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoWalletAPI)))
+	mux.Handle("POST /api/actions/cryptopay-enable", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPayEnableAPI)))
 	mux.Handle("POST /api/actions/cryptopay-settings", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPaySettingsActionAPI)))
-	mux.Handle("GET /api/cryptopay/provider", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPayProviderAPI)))
-	mux.Handle("POST /api/actions/cryptopay-provider", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPayProviderActionAPI)))
-	mux.Handle("POST /api/actions/cryptopay-provider-test", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPayProviderTestAPI)))
-	mux.Handle("POST /api/actions/cryptopay-provider-reconcile", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPayProviderReconcileAPI)))
-	mux.Handle("POST /api/actions/cryptopay-sandbox-pay", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPaySandboxPayAPI)))
-	mux.Handle("POST /api/actions/cryptopay-provider-extra", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoPayProviderExtraAPI)))
-	mux.Handle("GET /api/payments", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handlePaymentsAPI)))
-	mux.Handle("POST /api/actions/payments-provider-enabled", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handlePaymentsProviderEnabledAPI)))
+	mux.Handle("POST /api/actions/cryptopay-withdraw", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoWithdrawAPI)))
+	mux.Handle("POST /api/actions/cryptopay-recovery-phrase", s.scopedRoute(permissionPremiumManage, http.HandlerFunc(s.handleCryptoRecoveryPhraseAPI)))
 	mux.Handle("POST /api/actions/recompute-account-rating", s.scopedRoute(permissionRatingsManage, http.HandlerFunc(s.handleRecomputeAccountRatingAPI)))
 	mux.Handle("POST /api/actions/adjust-account-rating", s.scopedRoute(permissionRatingsManage, http.HandlerFunc(s.handleAdjustAccountRatingAPI)))
 	mux.Handle("POST /api/actions/set-verified", s.scopedRoute(permissionVerificationReview, http.HandlerFunc(s.handleSetVerifiedAPI)))
 	mux.Handle("POST /api/actions/set-account-flags", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleSetUserFlagsAPI)))
 	mux.Handle("POST /api/actions/set-channel-flags", s.scopedRoute(permissionChannelsManage, http.HandlerFunc(s.handleSetChannelFlagsAPI)))
-	mux.Handle("POST /api/actions/set-channel-feed-excluded", s.scopedRoute(permissionChannelsManage, http.HandlerFunc(s.handleSetChannelFeedExcludedAPI)))
 	mux.Handle("POST /api/actions/set-support", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleSetSupportAPI)))
 	mux.Handle("POST /api/actions/set-account-username", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleSetUsernameAPI)))
 	mux.Handle("POST /api/actions/set-account-profile", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleSetProfileAPI)))
@@ -216,7 +214,6 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/create-bot", s.scopedRoute(permissionBotsManage, http.HandlerFunc(s.handleCreateBotAPI)))
 	mux.Handle("POST /api/actions/create-broadcast", s.scopedRoute(permissionBroadcastsSend, http.HandlerFunc(s.handleCreateBroadcastAPI)))
 	mux.Handle("POST /api/actions/delete-bot", s.scopedRoute(permissionBotsManage, http.HandlerFunc(s.handleDeleteBotAPI)))
-	mux.Handle("POST /api/actions/set-bot-info", s.scopedRoute(permissionBotsManage, http.HandlerFunc(s.handleSetBotInfoAPI)))
 	mux.Handle("POST /api/actions/export-bot-token", s.scopedRoute(permissionBotTokenRead, http.HandlerFunc(s.handleExportBotTokenAPI)))
 	mux.Handle("POST /api/actions/set-channel-verified", s.scopedRoute(permissionVerificationReview, http.HandlerFunc(s.handleSetChannelVerifiedAPI)))
 	mux.Handle("POST /api/actions/revoke-sessions", s.scopedRoute(permissionAccountsManage, http.HandlerFunc(s.handleRevokeSessionsAPI)))
@@ -263,6 +260,7 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/storage-manual-purge", s.scopedRoute(permissionStorageManage, http.HandlerFunc(s.handleStorageManualPurgeAPI)))
 	mux.Handle("POST /api/actions/purge-storage-orphans", s.scopedRoute(permissionStorageManage, http.HandlerFunc(s.handlePurgeStorageOrphansAPI)))
 	mux.Handle("POST /api/actions/delete-gif-catalog-entry", s.scopedRoute(permissionContentManage, http.HandlerFunc(s.handleDeleteGifCatalogEntryAPI)))
+	mux.Handle("POST /api/actions/mint-test-wallet-number", s.scopedRoute(permissionUsernamesManage, http.HandlerFunc(s.handleMintTestWalletNumberAPI)))
 	mux.Handle("GET /api/wallpapers", s.scopedRoute(permissionContentRead, http.HandlerFunc(s.handleWallpaperGalleryAPI)))
 	mux.Handle("GET /api/wallpapers/{id}/thumb", s.scopedRoute(permissionContentRead, http.HandlerFunc(s.handleWallpaperGalleryThumbAPI)))
 	mux.Handle("POST /api/actions/create-gallery-wallpaper", s.scopedRoute(permissionContentManage, http.HandlerFunc(s.handleCreateGalleryWallpaperAPI)))
@@ -319,10 +317,12 @@ func (s *server) routes() http.Handler {
 	mux.Handle("POST /api/actions/upload-server-icon", s.serverManage(s.handleUploadServerIconAPI))
 	mux.Handle("POST /api/actions/remove-server-icon", s.serverManage(s.handleRemoveServerIconAPI))
 	mux.Handle("POST /api/actions/complete-setup", s.serverManage(s.handleCompleteSetupAPI))
+	mux.Handle("GET /api/server/hosting", s.serverManage(s.hosting))
+	mux.Handle("POST /api/server/hosting", s.serverManage(s.hosting))
 	mux.Handle("GET /api/server/env", s.serverManage(s.handleServerEnvAPI))
-	mux.Handle("GET /api/server/sign-in", s.serverManage(s.handleSignInOverviewAPI))
 	mux.Handle("POST /api/actions/update-server-env", s.serverManage(s.handleUpdateServerEnvAPI))
 	mux.Handle("GET /api/server/config-issues", s.serverManage(s.handleConfigIssuesAPI))
+	mux.Handle("GET /api/server/sign-in", s.serverManage(s.handleSignInOverviewAPI))
 	mux.Handle("POST /api/server/env/validate", s.serverManage(s.handleValidateServerEnvAPI))
 	mux.Handle("GET /api/server/status", s.serverManage(s.handleServerStatusAPI))
 	mux.Handle("GET /api/server/startup-log", s.serverManage(s.handleServerStartupLogAPI))
@@ -483,10 +483,6 @@ func (s *server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"actor":                         actorFromContext(r.Context()),
 		"permissions":                   permissionsFromContext(r.Context()).List(),
 		"hide_third_party_verification": s.cfg.HideThirdPartyVerification,
-		// account_identity is "email" on a server where accounts sign up and
-		// sign in with an email (their phone is a stand-in number, so the
-		// panel shows the email instead) and "phone" otherwise; see signin.go.
-		"account_identity": s.accountIdentity(),
 		// setup_completed gates the first-run wizard -- see
 		// identity.Store.SetupPending's doc comment for why this reads a
 		// sentinel file rather than anything in identity.json itself.
@@ -1227,32 +1223,6 @@ func (s *server) handleDeleteBotAPI(w http.ResponseWriter, r *http.Request) {
 	writeCommandResultAPI(w, result, err)
 }
 
-type setBotInfoAPIRequest struct {
-	CommandID   string  `json:"command_id"`
-	Reason      string  `json:"reason"`
-	Confirm     bool    `json:"confirm"`
-	BotUserID   int64   `json:"bot_user_id"`
-	Name        *string `json:"name"`
-	About       *string `json:"about"`
-	Description *string `json:"description"`
-}
-
-func (s *server) handleSetBotInfoAPI(w http.ResponseWriter, r *http.Request) {
-	var body setBotInfoAPIRequest
-	if !decodeAction(w, r, &body) {
-		return
-	}
-	req := admin.SetBotInfoRequest{
-		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-bot-info"),
-		BotUserID:   body.BotUserID,
-		Name:        body.Name,
-		About:       body.About,
-		Description: body.Description,
-	}
-	result, err := s.callAdminAPI(r.Context(), "/v1/bots/set-info", req)
-	writeCommandResultAPI(w, result, err)
-}
-
 type exportBotTokenAPIRequest struct {
 	CommandID string `json:"command_id"`
 	Reason    string `json:"reason"`
@@ -1613,12 +1583,13 @@ func (s *server) handleSetVerifiedAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type setUserFlagsAPIRequest struct {
-	CommandID string `json:"command_id"`
-	Reason    string `json:"reason"`
-	Confirm   bool   `json:"confirm"`
-	UserID    int64  `json:"user_id"`
-	Scam      bool   `json:"scam"`
-	Fake      bool   `json:"fake"`
+	FactChecker *bool  `json:"fact_checker,omitempty"`
+	CommandID   string `json:"command_id"`
+	Reason      string `json:"reason"`
+	Confirm     bool   `json:"confirm"`
+	UserID      int64  `json:"user_id"`
+	Scam        bool   `json:"scam"`
+	Fake        bool   `json:"fake"`
 }
 
 func (s *server) handleSetUserFlagsAPI(w http.ResponseWriter, r *http.Request) {
@@ -1627,6 +1598,7 @@ func (s *server) handleSetUserFlagsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := admin.SetUserFlagsRequest{
+		FactChecker: body.FactChecker,
 		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-account-flags"),
 		UserID:      body.UserID,
 		Scam:        body.Scam,
@@ -1643,28 +1615,6 @@ type setChannelFlagsAPIRequest struct {
 	ChannelID int64  `json:"channel_id"`
 	Scam      bool   `json:"scam"`
 	Fake      bool   `json:"fake"`
-}
-
-type setChannelFeedExcludedAPIRequest struct {
-	CommandID string `json:"command_id"`
-	Reason    string `json:"reason"`
-	Confirm   bool   `json:"confirm"`
-	ChannelID int64  `json:"channel_id"`
-	Excluded  bool   `json:"excluded"`
-}
-
-func (s *server) handleSetChannelFeedExcludedAPI(w http.ResponseWriter, r *http.Request) {
-	var body setChannelFeedExcludedAPIRequest
-	if !decodeAction(w, r, &body) {
-		return
-	}
-	req := admin.SetChannelFeedExcludedRequest{
-		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-channel-feed-excluded"),
-		ChannelID:   body.ChannelID,
-		Excluded:    body.Excluded,
-	}
-	result, err := s.callAdminAPI(r.Context(), "/v1/channels/set-feed-excluded", req)
-	writeCommandResultAPI(w, result, err)
 }
 
 func (s *server) handleSetChannelFlagsAPI(w http.ResponseWriter, r *http.Request) {
@@ -1727,12 +1677,14 @@ func (s *server) handleSetUsernameAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 type setProfileAPIRequest struct {
-	CommandID string `json:"command_id"`
-	Reason    string `json:"reason"`
-	Confirm   bool   `json:"confirm"`
-	UserID    int64  `json:"user_id"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
+	BotAbout       *string `json:"bot_about,omitempty"`
+	BotDescription *string `json:"bot_description,omitempty"`
+	CommandID      string  `json:"command_id"`
+	Reason         string  `json:"reason"`
+	Confirm        bool    `json:"confirm"`
+	UserID         int64   `json:"user_id"`
+	FirstName      string  `json:"first_name"`
+	LastName       string  `json:"last_name"`
 }
 
 func (s *server) handleSetProfileAPI(w http.ResponseWriter, r *http.Request) {
@@ -1740,7 +1692,7 @@ func (s *server) handleSetProfileAPI(w http.ResponseWriter, r *http.Request) {
 	if !decodeAction(w, r, &body) {
 		return
 	}
-	req := admin.SetProfileRequest{
+	req := admin.SetProfileRequest{BotAbout: body.BotAbout, BotDescription: body.BotDescription,
 		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-profile"),
 		UserID:      body.UserID,
 		FirstName:   body.FirstName,
@@ -1763,9 +1715,6 @@ func (s *server) handleSetPhoneAPI(w http.ResponseWriter, r *http.Request) {
 	if !decodeAction(w, r, &body) {
 		return
 	}
-	if s.refuseEmailSignupAccount(w, r.Context(), body.UserID, "phone number") {
-		return
-	}
 	req := admin.SetPhoneRequest{
 		CommandMeta: s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "set-phone"),
 		UserID:      body.UserID,
@@ -1786,9 +1735,6 @@ type setLoginEmailAPIRequest struct {
 func (s *server) handleSetLoginEmailAPI(w http.ResponseWriter, r *http.Request) {
 	var body setLoginEmailAPIRequest
 	if !decodeAction(w, r, &body) {
-		return
-	}
-	if s.refuseEmailSignupAccount(w, r.Context(), body.UserID, "login email") {
 		return
 	}
 	req := admin.SetLoginEmailRequest{
@@ -2753,6 +2699,37 @@ type mintCollectibleUsernameAPIRequest struct {
 	CryptoAmount   flexInt64 `json:"crypto_amount"`
 	URL            string    `json:"url"`
 	PurchaseDate   flexUnix  `json:"purchase_date"`
+}
+
+func (s *server) handleMintTestWalletNumberAPI(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CommandID string    `json:"command_id"`
+		Reason    string    `json:"reason"`
+		Confirm   bool      `json:"confirm"`
+		Number    string    `json:"number"`
+		UserID    flexInt64 `json:"user_id"`
+	}
+	if !decodeAction(w, r, &body) {
+		return
+	}
+	if s.read == nil {
+		writeAPIError(w, http.StatusServiceUnavailable, "wallet database is unavailable")
+		return
+	}
+	meta := s.commandMetaFromAPI(r, body.CommandID, body.Reason, body.Confirm, "mint-test-wallet-number")
+	created, err := testwallet.NewStore(s.read.pool).MintNumber(r.Context(), body.UserID.Int64(), body.Number, meta.Actor, body.Confirm)
+	if err != nil && !errors.Is(err, testwallet.ErrNumber) && !errors.Is(err, testwallet.ErrNumberTaken) {
+		writeAPIError(w, http.StatusInternalServerError, "could not mint the test number")
+		return
+	}
+	message := "test number validated"
+	if !meta.DryRun {
+		message = "test number added to the wallet"
+		if !created {
+			message = "wallet already owns this test number"
+		}
+	}
+	writeJSON(w, http.StatusOK, serverCommandResult(meta, "wallet.mint_test_number", err, message, map[string]any{"created": created}))
 }
 
 func (s *server) handleMintCollectibleUsernameAPI(w http.ResponseWriter, r *http.Request) {

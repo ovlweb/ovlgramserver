@@ -1,6 +1,7 @@
 package web
 
 import (
+	_ "embed"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -9,6 +10,13 @@ import (
 
 	"go.uber.org/zap"
 )
+
+//go:embed server-home.html
+var homeHTML string
+
+//go:embed sky.js
+var profileSky string
+var homeTemplate = template.Must(template.New("server-home").Parse(strings.Replace(homeHTML, "/*PROFILE_SKY*/", profileSky, 1)))
 
 // The public root ("/") is this server's own page: its name, icon and
 // description, and an "Add to <app>" button carrying the owpg://addserver
@@ -62,7 +70,7 @@ func (h *handler) serverLanding(w http.ResponseWriter, r *http.Request) {
 		CanonicalURL: h.publicBaseURL + "/",
 		HomeURL:      h.publicBaseURL + "/",
 		DownloadURL:  h.downloadURL,
-		ButtonLabel:  "Add to " + h.appName,
+		ButtonLabel:  "Add to Client",
 		Initials:     appInitial(name),
 		GradFrom:     "#38bdf8",
 		GradTo:       "#2563eb",
@@ -86,7 +94,7 @@ func (h *handler) serverLanding(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
-	if err := usernameLandingTemplate.Execute(w, data); err != nil {
+	if err := homeTemplate.Execute(w, data); err != nil {
 		h.logger.Error("Render public server page failed", zap.Error(err))
 	}
 }

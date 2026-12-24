@@ -557,7 +557,7 @@ func (s *Service) UpgradeReceipt(ctx context.Context, userID int64, commandKey s
 	return s.upgrades.StarGiftUpgradeReceipt(ctx, userID, commandKey)
 }
 
-// GrantUnique atomically assigns a freshly minted collectible to a user.
+// GrantUnique delivers a catalog gift, minting a collectible for upgraded grants.
 func (s *Service) GrantUnique(ctx context.Context, req domain.AdminStarGiftGrant) (domain.AdminStarGiftGrantResult, error) {
 	if s == nil || s.upgrades == nil {
 		return domain.AdminStarGiftGrantResult{}, fmt.Errorf("star gift upgrade store is not configured")

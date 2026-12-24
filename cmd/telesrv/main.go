@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -42,7 +43,8 @@ import (
 	"telesrv/internal/app/contacts"
 	"telesrv/internal/app/cryptopay"
 	cryptocheckout "telesrv/internal/app/cryptopay/checkout"
-	"telesrv/internal/app/cryptopay/credkey"
+	"telesrv/internal/app/cryptopay/hotwallet"
+	cryptowallet "telesrv/internal/app/cryptopay/wallet"
 	"telesrv/internal/app/dialogs"
 	ephemeralapp "telesrv/internal/app/ephemeral"
 	filesapp "telesrv/internal/app/files"
@@ -97,16 +99,15 @@ import (
 	"telesrv/internal/rpc"
 	"telesrv/internal/seed/catalog"
 	freezeseed "telesrv/internal/seed/freeze"
-	voipmodelseed "telesrv/internal/seed/voipmodel"
 	"telesrv/internal/sfu"
 	storepkg "telesrv/internal/store"
 	"telesrv/internal/store/memory"
 	"telesrv/internal/store/postgres"
 	"telesrv/internal/telegramloginhttp"
 	"telesrv/internal/terms"
+	"telesrv/internal/testwallet"
 	"telesrv/internal/turnsrv"
 	"telesrv/internal/updatecdn"
-	"telesrv/internal/venuesearch"
 	"telesrv/internal/version"
 	"telesrv/internal/web"
 	"telesrv/internal/webclient"
@@ -384,31 +385,6 @@ func goSchedulerBusySeconds() float64 {
 	return total - idle
 }
 
-// newVenueSearchOption wires the @geo venue search (internal/venuesearch) into the
-// bots service. Off, @geo stays seeded and advertised but answers no places.
-func newVenueSearchOption(cfg config.Config, limiter storepkg.RateLimiter, logger *zap.Logger) (botsapp.Option, error) {
-	if !cfg.VenueSearchEnabled {
-		logger.Info("venue search disabled (TELESRV_VENUE_SEARCH_ENABLED=false)")
-		return func(*botsapp.Service) {}, nil
-	}
-	searcher, err := venuesearch.New(venuesearch.Config{
-		OverpassURL:        cfg.VenueSearchOverpassURL,
-		PhotonURL:          cfg.VenueSearchPhotonURL,
-		Timeout:            cfg.VenueSearchTimeout,
-		RadiusMeters:       cfg.VenueSearchRadiusMeters,
-		CacheTTL:           cfg.VenueSearchCacheTTL,
-		UpstreamRatePerMin: cfg.VenueSearchUpstreamRatePerMin,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("venue search: %w", err)
-	}
-	logger.Info("venue search enabled",
-		zap.String("overpass", cfg.VenueSearchOverpassURL),
-		zap.String("photon", cfg.VenueSearchPhotonURL),
-		zap.Int("radius_m", cfg.VenueSearchRadiusMeters))
-	return botsapp.WithVenueSearch(searcher, limiter, cfg.VenueSearchUserRatePerMin), nil
-}
-
 // newMapTiles builds the OpenStreetMap tile proxy (internal/maptiles). The
 // handler is returned even when tiles are off, so /maptiles/... answers 404
 // instead of falling through to the web client; the source is nil then.
@@ -487,12 +463,11 @@ func termsPublicURLs(cfg config.Config) terms.URLs {
 // miniAppsPublicBaseURL is the https base the built-in bots' menu buttons
 // point under, or "" when they must not get one (see miniapps.PublicBaseURL).
 func miniAppsPublicBaseURL(cfg config.Config) string {
-	return miniapps.PublicBaseURL(miniapps.PublicURLInput{
-		Enabled:              cfg.BuiltinMiniAppsEnabled,
-		PublicBaseURL:        cfg.PublicBaseURL,
-		PublicWebServed:      strings.TrimSpace(cfg.PublicLinkWebAddr) != "",
-		DefaultPublicBaseURL: links.DefaultPublicBaseURL,
-	})
+	if !cfg.BuiltinMiniAppsEnabled {
+		return ""
+	}
+	base, _ := appOrigin(cfg)
+	return base
 }
 
 // syncBuiltinMiniApps gives @BotFather and @PremiumBot their launch-data
@@ -507,6 +482,7 @@ func syncBuiltinMiniApps(ctx context.Context, cfg config.Config, bots *botsapp.S
 		url   string
 	}{
 		{domain.BotFatherUserID, miniapps.BotFatherURL(base)},
+		{domain.StickersBotUserID, miniapps.StickersURL(base)},
 		{domain.PremiumBotUserID, miniapps.PremiumURL(base)},
 	}
 	for _, t := range targets {
@@ -1090,6 +1066,15 @@ func run(logger *zap.Logger) error {
 	messageStore := postgres.NewMessageStore(pool,
 		postgres.WithMessageAllocators(boxIDAllocator),
 		postgres.WithMessageLogger(logger.Named("store").Named("messages")))
+	go func() {
+		repairCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if count, err := messageStore.RepairBotInboxes(repairCtx); err != nil {
+			logger.Warn("bot receipt catch-up failed", zap.Error(err))
+		} else if count > 0 {
+			logger.Info("bot receipts restored", zap.Int("dialogs", count))
+		}
+	}()
 	if cfg.StarsPaidOnlyPremiumAndUsernames {
 		postgres.WithPaidStarsOnlyBotInvoices(domain.PremiumBotUserID)(messageStore)
 	}
@@ -1305,6 +1290,11 @@ func run(logger *zap.Logger) error {
 			zap.Int("blobs", stats.Blobs),
 		)
 	}
+	if repaired, err := filesService.RepairStaticEmojiPreviews(ctx); err != nil {
+		logger.Warn("repair static emoji previews", zap.Error(err))
+	} else if repaired > 0 {
+		logger.Info("repaired static emoji previews", zap.Int("documents", repaired))
+	}
 	// The GIF catalog's packs: an unchanged pack costs one pack.json read, a
 	// new or newer one is imported before clients connect. A broken pack is
 	// logged and skipped, never fatal.
@@ -1328,22 +1318,6 @@ func run(logger *zap.Logger) error {
 			zap.Int("blobs", stats.Blobs),
 		)
 	}
-	if stats, err := filesService.SeedCloudFiles(ctx, cfg.CloudFilesSeedDir); err != nil {
-		logger.Warn("cloud files seed failed, @"+domain.CloudFilesChannelUsername+" stays off",
-			zap.String("dir", cfg.CloudFilesSeedDir),
-			zap.Error(err),
-		)
-	} else if !stats.Skipped {
-		logger.Info("cloud files seed import complete",
-			zap.String("dir", cfg.CloudFilesSeedDir),
-			zap.Int("posts", stats.Posts),
-			zap.Int("files", stats.Files),
-			zap.Int("blobs", stats.Blobs),
-			zap.Int("missing", stats.Missing),
-		)
-	}
-	// Category icons of the emoji/sticker/GIF/status/profile-photo pickers:
-	// embedded, so seeded whatever the sticker seed directory holds.
 	if n, err := filesService.SeedCategoryIcons(ctx); err != nil {
 		return fmt.Errorf("seed category icons: %w", err)
 	} else if n > 0 {
@@ -1432,11 +1406,6 @@ func run(logger *zap.Logger) error {
 	} else if seeded {
 		logger.Info("@premiumbot avatar seed import complete", zap.Int64("photo_id", domain.PremiumBotUserPhotoID))
 	}
-	if seeded, err := filesService.SeedVenueBotAvatar(ctx); err != nil {
-		return fmt.Errorf("seed venue bot avatar: %w", err)
-	} else if seeded {
-		logger.Info("@geo avatar seed import complete", zap.Int64("photo_id", domain.VenueBotUserPhotoID))
-	}
 	if stats, err := filesService.SeedFreezeEmoji(ctx); err != nil {
 		return fmt.Errorf("seed freeze emoji: %w", err)
 	} else if stats.Imported {
@@ -1452,40 +1421,6 @@ func run(logger *zap.Logger) error {
 	} else if seeded {
 		logger.Info("attach menu default icon seeded")
 	}
-	// Opus DNN weights for calls (messages.getVoipModels). Not fatal: without
-	// it getVoipModels answers an empty list and calls run without DRED.
-	if stats, err := filesService.SeedVoipModel(ctx); err != nil {
-		logger.Warn("seed voip model failed", zap.Error(err))
-	} else if stats.Imported {
-		logger.Info("built-in voip model seed import complete",
-			zap.Int64("document_id", voipmodelseed.DocumentID),
-			zap.Int("size", voipmodelseed.Size),
-		)
-	}
-	// On-device speech models (messages.getTranscriptionModels): ~1.4 GB from
-	// upstream tinyasr on GitHub, stored once in blob storage. In the
-	// background, so startup never waits; until a file is in, the method just
-	// doesn't list it. Stored files are skipped without network access, and a
-	// restart retries what failed.
-	go func() {
-		stats, err := filesService.SeedSpeechModels(ctx, filesapp.SpeechModelFetchConfig{
-			Fetch:   cfg.SpeechModelsFetch,
-			BaseURL: cfg.SpeechModelsBaseURL,
-			Dir:     cfg.SpeechModelsDir,
-			Logger:  logger,
-		})
-		fields := []zap.Field{
-			zap.Int("imported", stats.Imported),
-			zap.Int("already_stored", stats.Skipped),
-			zap.Int("missing", stats.Missing),
-			zap.Int("failed", stats.Failed),
-		}
-		if err != nil && ctx.Err() == nil {
-			logger.Warn("speech model seed failed", append(fields, zap.Error(err))...)
-		} else if stats.Imported > 0 || stats.Missing > 0 || stats.Failed > 0 {
-			logger.Info("speech model seed finished", fields...)
-		}
-	}()
 	if stats, err := filesService.WarmCaches(ctx); err != nil {
 		logger.Warn("media resource cache warmup failed", zap.Error(err))
 	} else if stats.StickerSets > 0 || stats.Documents > 0 || stats.Blobs > 0 {
@@ -1577,10 +1512,9 @@ func run(logger *zap.Logger) error {
 		cfg.UploadPartGCBatch,
 	).Run(ctx)
 	// The langpack seed is filled once per server: the name (Server identity,
-	// via branding.Configure above), the public URL, the website URL and the
-	// Premium limits go into the stored text at SeedDirectory below, so a
-	// change to any of them takes effect on the next start (one re-seed,
-	// versions bumped).
+	// via branding.Configure above), the public URL and the Premium limits
+	// go into the stored text at SeedDirectory below, so a change to any of
+	// them takes effect on the next start (one re-seed, versions bumped).
 	langPackService := langpack.NewService(langPackStore,
 		langpack.WithBranding(branding.Current()),
 		langpack.WithPublicBaseURL(cfg.PublicBaseURL),
@@ -1631,6 +1565,22 @@ func run(logger *zap.Logger) error {
 		}
 	}
 
+	var cryptoFunding *testwallet.CryptoFunding
+	if cfg.WalletEnabled && cfg.WalletDonationsEnabled {
+		cryptoFunding, err = testwallet.NewCryptoFunding(testwallet.CryptoFundingConfig{
+			RPCURL: cfg.WalletCryptoRPCURL, ChainID: cfg.WalletCryptoChainID, Network: cfg.WalletCryptoNetwork,
+			Token: cfg.WalletCryptoUSDC, PublicKey: cfg.WalletCryptoXPub,
+		})
+		if err != nil {
+			logger.Warn("Wallet USDC donations are unavailable", zap.Error(err))
+		}
+	}
+	starsPerPack := cfg.WalletStarsPerPack
+	if !cfg.WalletEnabled {
+		starsPerPack = 0
+	}
+	rpc.ConfigureGiftDisplayRate(cfg.WalletStarsPerPack)
+	walletStore := testwallet.NewFundingStore(pool, starsPerPack, cryptoFunding)
 	botStore := postgres.NewBotStore(pool)
 	// userCache 与 users 服务共享同一实例：bot 元数据写入（version bump）后必须
 	// 失效缓存，否则 TTL 内 getUsers 回旧 first_name/旧 bot_info_version。
@@ -1704,19 +1654,7 @@ func run(logger *zap.Logger) error {
 			account.WithLoginEmailVerification(codeStore, loginEmailSender, cfg.AuthCodeTTL, cfg.AuthCodeMaxAttempts, cfg.LoginEmailCodeLength))
 	}
 	accountService := account.NewService(passwordStore, accountOptions...)
-	venueSearchOption, err := newVenueSearchOption(cfg, rateLimiter, logger.Named("venuesearch"))
-	if err != nil {
-		return err
-	}
-	// The operator's @ChatBot knowledge (TELESRV_CHATBOT_KNOWLEDGE_FILE): a
-	// missing or oversized file stops startup, like any other bad setting.
-	chatBotKnowledge, err := botsapp.LoadChatBotKnowledgeFile(cfg.ChatBotKnowledgeFile)
-	if err != nil {
-		return err
-	}
 	botsService := botsapp.NewService(userStore, botStore, messageStore,
-		venueSearchOption,
-		botsapp.WithChatBotKnowledge(chatBotKnowledge, cfg.ChatBotKnowledgeMode == botsapp.ChatBotKnowledgeModeReplace),
 		botsapp.WithLogger(logger.Named("bots")),
 		botsapp.WithStarRefEnabled(cfg.StarRefEnabled), // wave4-misc
 		botsapp.WithBlockChecker(contactStore),
@@ -1728,28 +1666,26 @@ func run(logger *zap.Logger) error {
 		botsapp.WithTelegramLogin(telegramLoginService),
 		botsapp.WithDialogRateLimiter(rateLimiter, cfg.VerificationBotRateLimit, cfg.VerificationBotRateWindow),
 		botsapp.WithPublicBaseURL(cfg.PublicBaseURL),
+		botsapp.WithTestWallet(walletStore),
 		botsapp.WithBotAPIURL(cfg.BotAPIPublicURL),
 		botsapp.WithHideThirdPartyVerification(cfg.HideThirdPartyVerification),
 		botsapp.WithReservedUsernames(cfg.ReservedUsernames),
+		botsapp.WithCollectibleUsernameSales(cfg.CollectibleUsernameSalesEnabled, domain.MustParseCollectibleUsernamePrices(cfg.CollectibleUsernamePrices)),
 		botsapp.WithStarsMonthlyClaim(cfg.StarsMonthlyClaimAmount, cfg.StarsMonthlyClaimInterval),
-		botsapp.WithStarsPaidOnly(cfg.StarsPaidOnlyPremiumAndUsernames),
-		// Collectible usernames for Stars in the @premiumbot menu; the price
-		// list was validated by config.Load.
-		botsapp.WithCollectibleUsernameSales(cfg.CollectibleUsernameSalesEnabled,
-			domain.MustParseCollectibleUsernamePrices(cfg.CollectibleUsernamePrices)),
-		// "Open app" in the @premiumbot menu: only for a real public address
-		// this installation serves (same rule as mapTilePublicURL).
-		botsapp.WithPremiumMiniAppURL(botsapp.PremiumMiniAppURL(cfg.PublicBaseURL,
-			strings.TrimSpace(cfg.PublicLinkWebAddr) != "", cfg.BuiltinMiniAppsEnabled)),
-		botsapp.WithTermsURLs(termsPublicURLs(cfg).Stars, termsPublicURLs(cfg).Premium))
+		botsapp.WithTermsURLs(termsPublicURLs(cfg).Stars, termsPublicURLs(cfg).Premium),
+		botsapp.WithPremiumMiniAppURL(miniapps.PremiumURL(miniAppsPublicBaseURL(cfg))))
 	// The built-in ChatBot, StickersBot and PremiumBot are seeded with the
 	// default product name (and, for PremiumBot, "Telegram Stars" --
 	// literally unbranded even in the original seed) in their bio
 	// (users.about) and description (bots.description). Align them with
 	// the active branding on startup so the seeded text is replaced.
-	// Only seeded text is replaced: an about/description an operator set
-	// in the admin console is kept.
+	// SetBotInfo writes both fields; the sync is a no-op when the text
+	// already matches.
 	for _, botID := range []int64{domain.ChatBotUserID, domain.StickersBotUserID, domain.PremiumBotUserID} {
+		var custom bool
+		if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM custom_bot_copy WHERE bot_id=$1)", botID).Scan(&custom); err != nil || custom {
+			continue
+		}
 		var wantAbout, wantDesc string
 		switch botID {
 		case domain.ChatBotUserID:
@@ -1762,21 +1698,15 @@ func run(logger *zap.Logger) error {
 			wantAbout = domain.PremiumBotDescription()
 			wantDesc = wantAbout
 		}
-		_, curAbout, curDesc, err := botsService.GetBotInfo(ctx, botID)
-		if err != nil {
-			logger.Warn("sync bot branding", zap.Int64("bot", botID), zap.Error(err))
+		if _, curAbout, curDesc, err := botsService.GetBotInfo(ctx, botID); err == nil && curAbout == wantAbout && curDesc == wantDesc {
 			continue
 		}
-		update := domain.BotInfoUpdate{
-			SetAbout:       curAbout != wantAbout && domain.IsSeededSystemBotText(botID, curAbout),
+		if _, err := botsService.SetBotInfo(ctx, botID, domain.BotInfoUpdate{
+			SetAbout:       true,
 			About:          wantAbout,
-			SetDescription: curDesc != wantDesc && domain.IsSeededSystemBotText(botID, curDesc),
+			SetDescription: true,
 			Description:    wantDesc,
-		}
-		if !update.SetAbout && !update.SetDescription {
-			continue
-		}
-		if _, err := botsService.SetBotInfo(ctx, botID, update); err != nil {
+		}); err != nil {
 			logger.Warn("sync bot branding", zap.Int64("bot", botID), zap.Error(err))
 		}
 	}
@@ -1792,9 +1722,10 @@ func run(logger *zap.Logger) error {
 			sfuAdvertise = cfg.AdvertiseIP
 		}
 		pionSFU, err := sfu.NewPion(sfu.PionConfig{
-			UDPPort:     cfg.SFUUDPPort,
-			AdvertiseIP: sfuAdvertise,
-			Logger:      logger.Named("sfu"),
+			UDPPort:          cfg.SFUUDPPort,
+			AdvertiseIP:      sfuAdvertise,
+			Logger:           logger.Named("sfu"),
+			ReplayFFmpegPath: cfg.LiveStreamFFmpegPath,
 			Touch: func(callID, userID int64) {
 				if _, _, err := groupCallsService.Touch(context.Background(), callID, userID, int(time.Now().Unix())); err != nil {
 					logger.Debug("sfu liveness touch", zap.Int64("call_id", callID), zap.Int64("user_id", userID), zap.Error(err))
@@ -1871,7 +1802,6 @@ func run(logger *zap.Logger) error {
 		starsapp.WithAuthorizations(authzStore), starsapp.WithAntiFarmGuard(cfg.StarsAntiFarmGuardEnabled),
 		starsapp.WithAntiFarmThreshold(cfg.StarsAntiFarmGuardThreshold))
 	premiumStore := postgres.NewPremiumStore(pool)
-	premiumStore.SetPaidStarsOnly(cfg.StarsPaidOnlyPremiumAndUsernames)
 	premiumService := premiumapp.NewService(premiumStore, starsService)
 	botsService.SetPremiumSource(premiumService)
 	botsService.SetStarsSource(starsService)
@@ -1879,24 +1809,25 @@ func run(logger *zap.Logger) error {
 	cryptoPayStore := postgres.NewCryptoPayStore(pool)
 	// Crypto payments never stop the messenger: settings that cannot be used
 	// leave them off, with an ERROR line and the reason in the admin panel.
-	// The service starts off; LoadOverride applies the admin panel's
-	// settings (the only place they are configured).
-	cryptoPayService := cryptopay.NewService(cryptoPayStore, cryptopay.WithLogger(logger.Named("cryptopay")))
-	// The NOWPayments credentials are stored sealed with the credentials key
-	// (TELESRV_CRYPTOPAY_WALLET_KEY, written to the config file when they are
-	// first saved). A missing or bad key only keeps them from opening.
-	cryptoPayService.SetSecretSealer(credkey.NewVault(cfg.CryptoPayWalletKey, cfg.ConfigFile, logger.Named("cryptopay")))
-	cryptoPayService.SetStartupProblems(cfg.CryptoPayProblems...)
-	// The NOWPayments IPN callback and return URLs are built on the checkout
-	// origin (the same one the payment form opens; see rpc cryptoCheckoutURL).
-	cryptoCheckoutBase := cfg.CryptoPayCheckoutBaseURL
-	if cryptoCheckoutBase == "" {
-		cryptoCheckoutBase = cfg.PublicBaseURL
+	cryptoPayService, err := newCryptoPayService(cfg.CryptoPay, cryptoPayStore, logger.Named("cryptopay"))
+	if err != nil {
+		logger.Error("cryptopay: crypto payments are off: their drivers cannot be built; the messenger keeps running", zap.Error(err))
+		if cryptoPayService, err = newCryptoPayService(cryptopay.Settings{}, cryptoPayStore, logger.Named("cryptopay")); err != nil {
+			return fmt.Errorf("init crypto payments: %w", err)
+		}
 	}
-	cryptoPayService.SetCheckoutBaseURL(cryptoCheckoutBase)
+	// The server's own wallet (created by "Enable crypto payments" in the
+	// admin panel; its key in TELESRV_CRYPTOPAY_WALLET_KEY, written to the
+	// config file on first use). Settings saved in the admin panel win over
+	// .env; settings that cannot be used are logged and shown in the panel.
+	cryptoHotWallet := hotwallet.NewManager(cryptoPayStore, cfg.CryptoPayWalletKey, cfg.ConfigFile, logger.Named("cryptopay-wallet"))
+	cryptoPayService.SetServerWallet(cryptoHotWallet)
+	cryptoPayService.SetEnvSettings(cfg.CryptoPayRaw, cfg.CryptoPayProblems...)
 	_ = cryptoPayService.LoadOverride(ctx)
+	cryptoWallet := cryptowallet.New(cryptoPayService, cryptoPayStore, cryptowallet.WithLogger(logger.Named("cryptopay-wallet")),
+		cryptowallet.WithServerWallet(cryptoHotWallet))
 	cryptoPayService.AddNotifier(botsService)
-	botsService.SetCryptoPay(cryptoPayService)
+	botsService.SetCryptoPay(cryptoPayService, filesService)
 	// Passkey:凭据持久化走 postgres;一次性挑战走进程内内存(短 TTL,与 QR 登录 token
 	// 同属进程内一次性凭据,不跨实例)。
 	passkeyStore := postgres.NewPasskeyStore(pool)
@@ -1922,18 +1853,6 @@ func run(logger *zap.Logger) error {
 	// The files service is built before the users service; the upload size
 	// tier (TELESRV_UPLOAD_MAX_FILE_BYTES_*) needs the Premium check.
 	filesService.SetPremiumChecker(usersService.PremiumActive)
-	// Publish the stored identity of every built-in bot, so paths that
-	// synthesise these accounts in-process agree with the database.
-	for _, botID := range domain.SystemUserIDs() {
-		if !domain.IsSystemBotID(botID) {
-			continue
-		}
-		if bot, found, err := usersService.AdminUser(ctx, botID); err != nil {
-			logger.Warn("load system bot profile", zap.Int64("bot", botID), zap.Error(err))
-		} else if found {
-			domain.SetSystemBotProfile(bot)
-		}
-	}
 	privacyService.ConfigureReadModels(usersService, channelStore)
 	aiProviderLimiters := newAIProviderLimiters(cfg)
 	aiComposeService := aiapp.NewService(aiComposeStore, newAIComposeOptions(cfg, rateLimiter, usersService.PremiumActive, aiProviderLimiters, logger)...)
@@ -2002,7 +1921,7 @@ func run(logger *zap.Logger) error {
 	)
 	starGiftStore := postgres.NewStarGiftStore(pool)
 	starGiftUpgradeStore := postgres.NewStarGiftUpgradeStore(pool, messageStore)
-	starGiftLifecycleStore := postgres.NewStarGiftLifecycleStore(pool, messageStore, 0)
+	starGiftLifecycleStore := postgres.NewStarGiftLifecycleStore(pool, messageStore, 0, postgres.WithLocalGiftWallet(cfg.WalletEnabled))
 	starGiftsService := stargiftsapp.NewService(starGiftStore, blobBackend, cfg.DC,
 		stargiftsapp.WithUpgradeStore(starGiftUpgradeStore),
 		stargiftsapp.WithLifecycleStore(starGiftLifecycleStore),
@@ -2135,6 +2054,9 @@ func run(logger *zap.Logger) error {
 		usernamesapp.WithLogger(logger.Named("app").Named("usernames")),
 	)
 	botsService.SetCollectibleUsernames(usernamesService)
+	if err := botsService.LoadHosted(ctx, pool, config.HostedEnabled(cfg.ServerlessEnabled)); err != nil {
+		return fmt.Errorf("load hosted bots: %w", err)
+	}
 	// Official platform verification: applications are filed through the built-in
 	// @verifybot and decided in the admin panel. Every eligibility rule lives in
 	// this service; the bot and the panel are only its two surfaces.
@@ -2207,7 +2129,7 @@ func run(logger *zap.Logger) error {
 		postgres.NewMessageTranscriptionStore(pool),
 		filesService,
 		transcriptionapp.Options{
-			URL:         cfg.ASRURL,
+			URL: cfg.ASRURL, Model: cfg.ASRModel, APIKey: cfg.ASRKey,
 			Timeout:     cfg.ASRTimeout,
 			Language:    cfg.ASRLanguage,
 			FFmpegPath:  cfg.ASRFFmpeg,
@@ -2221,6 +2143,8 @@ func run(logger *zap.Logger) error {
 	// Voice-to-text trial of accounts without Premium (premium gating).
 	transcribeTrialStore := postgres.NewTranscribeTrialStore(pool)
 	router := rpc.New(rpc.Config{
+		Promotion:                cfg.Promotion,
+		Campaigns:                config.CampaignReader(cfg.Promotion),
 		DC:                       cfg.DC,
 		DefaultCountryCode:       cfg.DefaultCountryCode,
 		IP:                       cfg.AdvertiseIP,
@@ -2245,11 +2169,11 @@ func run(logger *zap.Logger) error {
 		GroupCallMaxParticipants: cfg.GroupCallMaxParticipants,
 		RtmpIngestURL:            cfg.LiveStreamRtmpURL,
 		PublicBaseURL:            cfg.PublicBaseURL,
-		CryptoCheckoutBaseURL:    cfg.CryptoPayCheckoutBaseURL,
+		CryptoCheckoutBaseURL:    cfg.PublicBaseURL,
 		StarsTermsURL:            termsPublicURLs(cfg).Stars,
+		PremiumTermsURL:          termsPublicURLs(cfg).Premium,
 		StarsPaidOnlyBotPayments: cfg.StarsPaidOnlyBotPayments, // wave3-money
 		StarRefDisabled:          !cfg.StarRefEnabled,          // wave4-misc
-		PremiumTermsURL:          termsPublicURLs(cfg).Premium,
 		UpdatePublicURL:          cfg.UpdatePublicURL,
 		PublicSiteURL:            cfg.PublicSiteURL,
 		PublicDownloadURL:        cfg.PublicDownloadURL,
@@ -2270,6 +2194,9 @@ func run(logger *zap.Logger) error {
 		PresenceLastSeenDrainTimeout:   cfg.PresenceLastSeenDrainTimeout,
 		PremiumGating:                  cfg.PremiumGating,
 	}, rpc.Deps{
+		Promotions:           postgres.NewPromotions(pool),
+		Rose:                 postgres.NewRoseStore(pool),
+		TestWallet:           walletStore,
 		Auth:                 authService,
 		AuthDeliveryReports:  authDeliveryReportService,
 		ClientTelemetry:      clientTelemetryService,
@@ -2291,8 +2218,8 @@ func run(logger *zap.Logger) error {
 			help.WithPremiumPromoHide(cfg.PremiumPromoHide),
 			help.WithTranslations(translationAvailable(cfg)),
 			help.WithAccountFreezeProvider(adminService),
+			help.WithWalletCardCollections(walletStore.CardCollections),
 			help.WithAccountUsers(userStore),
-			help.WithTermsURLs(help.TermsURLs(termsPublicURLs(cfg))),
 		),
 		AppUpdates:                   appUpdateResolver,
 		AccountFreeze:                userProjectionFacts,
@@ -2326,7 +2253,6 @@ func run(logger *zap.Logger) error {
 		Communities:                  communitiesService,
 		Files:                        filesService,
 		PremiumPromo:                 filesService,
-		CloudFiles:                   filesService,
 		Bots:                         botsService,
 		ServiceBotCallbacks:          botsService,
 		ServiceBotInlineResults:      botsService,
@@ -2398,12 +2324,12 @@ func run(logger *zap.Logger) error {
 		Premium:                premiumService,
 		Stars:                  starsService,
 		CryptoPay:              cryptoPayService,
+		CryptoWallet:           cryptoWallet,
 		UserNotifier:           router,
 		UserModerationNotifier: router,
 		FreezeNotifier:         router,
 		Channels:               channelsService,
 		ChannelNotifier:        router,
-		Feed:                   feedStore,
 		Messages:               messagesService,
 		Photos:                 filesService,
 		StickerSets:            filesService,
@@ -2544,6 +2470,7 @@ func run(logger *zap.Logger) error {
 	go router.RunPresenceSweeper(ctx, time.Minute)
 	go serverstats.NewCollector(pool, logger.Named("serverstats")).Run(ctx)
 	go cryptoPayService.Run(ctx)
+	go cryptoWallet.RunAutoSweep(ctx)
 	go activeSessions.RunPendingSweeper(ctx, time.Minute)
 	go router.RunPremiumSweeper(ctx, cfg.PremiumSweepInterval, cfg.PremiumSweepBatch)
 	go router.RunStarsSubscriptionRenewals(ctx, rpc.StarsSubscriptionRenewalInterval) // wave3-money
@@ -2557,7 +2484,7 @@ func run(logger *zap.Logger) error {
 	go router.RunInlineBotPushSubscriber(ctx)
 	go router.RunBotCallbackAnswerSubscriber(ctx)
 	go router.RunEphemeralPushSubscriber(ctx)
-	if _, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, logger.Named("botapi"), botapi.WithPrivateWebhookNetworks(cfg.BotAPIWebhookAllowPrivateNetworks), botapi.WithFloodLimits(cfg.BotAPIFloodLimits), botapi.WithRequestStats(postgres.NewBotAPIRequestStatsStore(pool))); err != nil {
+	if _, err := botapi.Start(ctx, cfg.BotAPIAddr, botsService, usersService, router, router, logger.Named("botapi"), botapi.WithWallet(walletStore), botapi.WithPrivateWebhookNetworks(cfg.BotAPIWebhookAllowPrivateNetworks), botapi.WithFloodLimits(cfg.BotAPIFloodLimits), botapi.WithRequestStats(postgres.NewBotAPIRequestStatsStore(pool))); err != nil {
 		return fmt.Errorf("start bot api: %w", err)
 	}
 	// Scoped tokens carry a bounded permission set; the master token stays
@@ -2577,22 +2504,119 @@ func run(logger *zap.Logger) error {
 	}, adminService, logger.Named("adminapi")); err != nil {
 		return fmt.Errorf("start admin api: %w", err)
 	}
-	// The web client frames the checkout page (tweb shows non-native payment
-	// forms in an iframe); the checkout's own origin may differ from the
-	// listener's, so it is named too.
 	checkoutHandler := cryptocheckout.NewHandler(cryptocheckout.Config{
 		Service:        cryptoPayService,
 		AppName:        cfg.PublicAppName,
-		FrameAncestors: miniapps.FrameAncestors(append([]string{cfg.PublicWebBaseURL, cfg.CryptoPayCheckoutBaseURL, miniapps.DesktopWebViewOrigin}, cfg.WebSocketAllowedOrigins...)...),
+		FrameAncestors: miniapps.FrameAncestors(append([]string{cfg.PublicWebBaseURL, cfg.PublicBaseURL, miniapps.DesktopWebViewOrigin}, cfg.WebSocketAllowedOrigins...)...),
 		Logger:         logger.Named("cryptopay-checkout"),
 	})
-	miniAppsHandler, err := miniapps.NewHandler(miniapps.Config{
-		Enabled:        cfg.BuiltinMiniAppsEnabled,
+	var fragmentWallet, personalise http.Handler
+	walletURL := walletAppURL(cfg)
+	localWallet, validWalletURL := domain.FragmentWalletURL(walletURL)
+	if cfg.PublicLinkWebAddr != "" && validWalletURL {
+		studioURL := strings.TrimSuffix(walletURL, domain.FragmentWalletPath) + domain.PersonalisePath
+		studio, ok, err := botStore.GetBot(ctx, domain.PersonaliseBotUserID)
+		if err != nil {
+			return fmt.Errorf("load Personalise: %w", err)
+		}
+		if ok && studio.TokenSecret != "" && studio.OwnerUserID == domain.PersonaliseBotUserID {
+			menu := domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: "Personalise", URL: studioURL}
+			if studio.MenuButton != menu || !studio.HasMainApp {
+				if _, err = botsService.SetBotMenuButton(ctx, domain.PersonaliseBotUserID, menu); err != nil {
+					return fmt.Errorf("configure Personalise: %w", err)
+				}
+			}
+			personalise = walletStore.PersonaliseHandler(domain.FormatBotToken(studio.BotUserID, studio.TokenSecret), cfg.PublicWebBaseURL, fmt.Sprintf("http://127.0.0.1:%d", port), fmt.Sprintf("http://localhost:%d", port))
+			if localWallet {
+				personalise = testwallet.Loopback(personalise, studioURL)
+			}
+		}
+		profile, found, err := botStore.GetBot(ctx, domain.FragmentWalletBotUserID)
+		if err != nil {
+			return fmt.Errorf("load test wallet bot: %w", err)
+		}
+		if found && profile.TokenSecret != "" && profile.OwnerUserID == domain.FragmentWalletBotUserID {
+			menu := domain.BotMenuButton{Type: domain.BotMenuButtonWebView, Text: "Wallet", URL: walletURL}
+			mainApp, hasApp, err := botsService.GetMainBotApp(ctx, domain.FragmentWalletBotUserID)
+			if err != nil {
+				return fmt.Errorf("load wallet Mini App: %w", err)
+			}
+			if profile.MenuButton != menu || !profile.HasMainApp || !hasApp || mainApp.ShortName != "wallet" {
+				if _, err = botsService.SetBotMenuButton(ctx, domain.FragmentWalletBotUserID, menu); err != nil {
+					return fmt.Errorf("configure test wallet bot: %w", err)
+				}
+				mainApp, hasApp, err = botsService.GetMainBotApp(ctx, domain.FragmentWalletBotUserID)
+				if err != nil {
+					return fmt.Errorf("load wallet Mini App: %w", err)
+				}
+			}
+			photoID, err := filesService.EnsureFragmentWalletAvatar(ctx)
+			if err != nil {
+				logger.Warn("seed OWallet icon", zap.Error(err))
+			} else if hasApp && photoID != 0 && mainApp.PhotoID != photoID {
+				mainApp.PhotoID = photoID
+				if _, _, err = botsService.UpsertBotApp(ctx, domain.FragmentWalletBotUserID, mainApp); err != nil {
+					return fmt.Errorf("configure wallet Mini App photo: %w", err)
+				}
+			}
+			frameOrigins := []string{cfg.PublicWebBaseURL}
+			if localWallet {
+				frameOrigins = append(frameOrigins, fmt.Sprintf("http://127.0.0.1:%d", port), fmt.Sprintf("http://localhost:%d", port))
+			}
+
+			fragmentWallet = testwallet.HandlerWithGiftMedia(walletStore, domain.FormatBotToken(profile.BotUserID, profile.TokenSecret), filesService, frameOrigins...)
+			if localWallet {
+				fragmentWallet = testwallet.Loopback(fragmentWallet, walletURL)
+			}
+		}
+	}
+	walletStore.RequestInvoice = botsService.WalletInvoice
+	botsService.HostedOrigin(miniAppsPublicBaseURL(cfg))
+	builtinHandler, err := miniapps.NewHandler(miniapps.Config{Stickers: filesService,
+		Enabled: cfg.BuiltinMiniAppsEnabled,
+		Avatar: func(ctx context.Context, id int64) string {
+			photo, ok, err := filesService.CurrentProfilePhoto(ctx, domain.PeerTypeUser, id)
+			if err != nil || !ok {
+				return ""
+			}
+			for _, preferred := range []bool{true, false} {
+				for _, size := range photo.Sizes {
+					if (size.Type == "a") != preferred || size.Type == "" || size.Size <= 0 || size.Size > 512<<10 {
+						continue
+					}
+					data, ok, err := filesService.GetFile(ctx, domain.FileDownloadRequest{LocationKey: fmt.Sprintf("photo:%d:%s", photo.ID, size.Type), Limit: 512 << 10})
+					if err == nil && ok && len(data.Bytes) == size.Size && strings.HasPrefix(http.DetectContentType(data.Bytes), "image/") {
+						return "data:" + http.DetectContentType(data.Bytes) + ";base64," + base64.StdEncoding.EncodeToString(data.Bytes)
+					}
+				}
+			}
+			return ""
+		},
+		AvatarChanged: func(ctx context.Context, owner, id int64) {
+			if photo, ok, e := filesService.CurrentProfilePhoto(ctx, domain.PeerTypeUser, id); e == nil && ok {
+				router.NotifyBotAvatar(ctx, owner, id, photo)
+			}
+		},
+		SetAvatar: func(ctx context.Context, id int64, data []byte) error {
+			if !filesService.ValidateAvatarUpload(data) {
+				return domain.ErrPhotoInvalid
+			}
+			photo, err := filesService.CreateAvatarFromBytes(ctx, data, id)
+			if err != nil {
+				return err
+			}
+			_, found, err := filesService.SetCurrentProfilePhoto(ctx, domain.PeerTypeUser, id, photo.ID, int(time.Now().Unix()))
+			if err == nil && !found {
+				return domain.ErrPhotoInvalid
+			}
+			botsService.InvalidateBotProfileReadModel(id)
+			return err
+		},
 		BotFather:      botsService,
 		Premium:        botsService,
 		Users:          botsService,
 		Tokens:         botsService,
-		FrameAncestors: miniapps.FrameAncestors(append([]string{cfg.PublicWebBaseURL, miniapps.DesktopWebViewOrigin}, cfg.WebSocketAllowedOrigins...)...),
+		FrameAncestors: miniapps.FrameAncestors(append([]string{cfg.PublicWebBaseURL, miniapps.DesktopWebViewOrigin, fmt.Sprintf("http://127.0.0.1:%d", port), fmt.Sprintf("http://localhost:%d", port)}, cfg.WebSocketAllowedOrigins...)...),
 		BotAPIURL:      cfg.BotAPIPublicURL,
 		PublicBaseURL:  cfg.PublicBaseURL,
 		Logger:         logger.Named("miniapps"),
@@ -2600,8 +2624,10 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("mini apps: %w", err)
 	}
-	// The server's own terms pages; operator overrides live next to the
-	// server identity (and are backed up with it).
+	var miniAppsHandler http.Handler = builtinHandler
+	if base, local := appOrigin(cfg); local {
+		miniAppsHandler = testwallet.Loopback(builtinHandler, base)
+	}
 	var termsIcon func() ([]byte, string, bool)
 	if strings.TrimSpace(cfg.IdentityDir) != "" {
 		termsIcon = identity.NewStore(cfg.IdentityDir).Icon
@@ -2621,6 +2647,7 @@ func run(logger *zap.Logger) error {
 		Logger:  logger.Named("public-stats"),
 	})
 	if _, err := web.Start(ctx, web.Config{
+		Personalise: personalise, Pages: walletStore,
 		Addr:              cfg.PublicLinkWebAddr,
 		PublicBaseURL:     cfg.PublicBaseURL,
 		AppScheme:         cfg.PublicAppScheme,
@@ -2635,6 +2662,7 @@ func run(logger *zap.Logger) error {
 		Photos:            filesService,
 		ModerationAppeals: moderationService,
 		TelegramLogin:     telegramLoginHTTPHandler,
+		FragmentWallet:    fragmentWallet,
 		MapTiles:          mapTileHandler,
 		MiniApps:          miniAppsHandler,
 		CryptoCheckout:    checkoutHandler,
@@ -2663,7 +2691,6 @@ func run(logger *zap.Logger) error {
 		WebClient:                     embeddedWebClient(cfg, logger),
 		MapTiles:                      mapTileHandler,
 		MiniApps:                      miniAppsHandler,
-		CryptoCheckout:                checkoutHandler,
 		PublicStats:                   publicStatsHandler,
 		MaxConnections:                cfg.MTProtoMaxConnections,
 		MaxConnectionsPerIP:           cfg.MTProtoMaxConnectionsPerIP,

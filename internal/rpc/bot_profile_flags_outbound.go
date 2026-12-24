@@ -166,7 +166,11 @@ func botProfileFlagsMissing(u *tg.User, profile domain.BotProfile) bool {
 	if profile.HasMainApp && !u.BotHasMainApp {
 		return true
 	}
-	if botProfileAttachMenu(profile) && !u.BotAttachMenu {
+	if domain.IsSystemUserID(u.ID) || domain.IsSystemUserID(profile.BotUserID) {
+		if u.BotAttachMenu || u.AttachMenuEnabled {
+			return true
+		}
+	} else if botProfileAttachMenu(profile) && !u.BotAttachMenu {
 		return true
 	}
 	if profile.JoinRequestQueries && !u.BotGuard { // wave5-joinq

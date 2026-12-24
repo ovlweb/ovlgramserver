@@ -13,12 +13,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"telesrv/internal/app/gifpack"
 	"telesrv/internal/app/giftpack"
@@ -308,11 +308,6 @@ type ChannelsService interface {
 	AdminSetPhoto(ctx context.Context, channelID int64, photo domain.Photo) (domain.Channel, error)
 }
 
-// FeedModerationService is the operator's control over For You.
-type FeedModerationService interface {
-	SetChannelFeedExcluded(ctx context.Context, channelID int64, excluded bool) (bool, error)
-}
-
 type ChannelNotifier interface {
 	NotifyChannelChanged(ctx context.Context, ch domain.Channel) error
 }
@@ -529,10 +524,6 @@ type BotService interface {
 	// check (config.ReservedUsernames): admins may assign them.
 	AdminCreateBot(ctx context.Context, ownerUserID int64, name, username string) (domain.User, string, error)
 	DeleteBot(ctx context.Context, botUserID int64) (domain.User, error)
-	// GetBotInfo/SetBotInfo read and write a bot's display name, about (profile
-	// bio) and description (shown before the chat is started).
-	GetBotInfo(ctx context.Context, botUserID int64) (name, about, description string, err error)
-	SetBotInfo(ctx context.Context, botUserID int64, upd domain.BotInfoUpdate) (int, error)
 	// AdminExportBotToken returns a non-system bot's current token with no
 	// ownership check. Used by ExportBotToken; the token never enters the
 	// audit/replay record (see CommandResult.transientDetails).
@@ -598,7 +589,11 @@ type Dependencies struct {
 	Stars        StarsService
 	// CryptoPay is the crypto payment receiver's manual actions (credit,
 	// resolve); see cryptopay.go.
-	CryptoPay              CryptoPayService
+	CryptoPay CryptoPayService
+	// CryptoWallet is the admin wallet: runtime receiver settings, balances,
+	// sweep plans and broadcasting browser-signed sweeps; see
+	// cryptopay_wallet.go.
+	CryptoWallet           CryptoWalletService
 	UserNotifier           UserNotifier
 	UserModerationNotifier UserModerationNotifier
 	FreezeNotifier         AccountFreezeNotifier
@@ -644,9 +639,7 @@ type Dependencies struct {
 	ChannelJoiner           ChannelJoiner
 	AutoSubscribeCandidates AutoSubscribeCandidates
 	AutoSubscribeChannels   []int64
-	// Feed backs "Remove from For You" on a channel.
-	Feed FeedModerationService
-	Now  func() time.Time
+	Now                     func() time.Time
 }
 
 type Service struct {
@@ -658,12 +651,12 @@ type Service struct {
 	premium                PremiumService
 	stars                  StarsService
 	cryptoPay              CryptoPayService
+	cryptoWallet           CryptoWalletService
 	userNotifier           UserNotifier
 	userModerationNotifier UserModerationNotifier
 	freezeNotifier         AccountFreezeNotifier
 	channels               ChannelsService
 	channelNotifier        ChannelNotifier
-	feed                   FeedModerationService
 	messages               MessagesService
 	photos                 AvatarResolver
 	stickerSets            StickerSetsService
@@ -722,6 +715,9 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	if deps.CryptoPay != nil {
 		s.cryptoPay = deps.CryptoPay
 	}
+	if deps.CryptoWallet != nil {
+		s.cryptoWallet = deps.CryptoWallet
+	}
 	if deps.UserNotifier != nil {
 		s.userNotifier = deps.UserNotifier
 	}
@@ -736,9 +732,6 @@ func (s *Service) Configure(deps Dependencies) *Service {
 	}
 	if deps.ChannelNotifier != nil {
 		s.channelNotifier = deps.ChannelNotifier
-	}
-	if deps.Feed != nil {
-		s.feed = deps.Feed
 	}
 	if deps.Messages != nil {
 		s.messages = deps.Messages
@@ -1136,6 +1129,7 @@ type SetChannelVerifiedRequest struct {
 }
 
 type SetUserFlagsRequest struct {
+	FactChecker *bool `json:"fact_checker,omitempty"`
 	CommandMeta
 	UserID int64 `json:"user_id"`
 	Scam   bool  `json:"scam"`
@@ -1147,14 +1141,6 @@ type SetChannelFlagsRequest struct {
 	ChannelID int64 `json:"channel_id"`
 	Scam      bool  `json:"scam"`
 	Fake      bool  `json:"fake"`
-}
-
-// SetChannelFeedExcludedRequest takes a channel out of the For You feed
-// (Excluded) or puts it back. The channel itself keeps working.
-type SetChannelFeedExcludedRequest struct {
-	CommandMeta
-	ChannelID int64 `json:"channel_id"`
-	Excluded  bool  `json:"excluded"`
 }
 
 type SetSupportRequest struct {
@@ -1173,21 +1159,12 @@ type SetUsernameRequest struct {
 // pointer/omitempty): the admin form always shows and submits both fields
 // together, so there is no "leave unset" case to represent here.
 type SetProfileRequest struct {
+	BotAbout       *string `json:"bot_about,omitempty"`
+	BotDescription *string `json:"bot_description,omitempty"`
 	CommandMeta
 	UserID    int64  `json:"user_id"`
 	FirstName string `json:"first_name"`
 	LastName  string `json:"last_name"`
-}
-
-// SetBotInfoRequest edits a bot's display name, about and description. It is a
-// partial patch: a nil field is left unchanged, an empty about/description
-// clears it.
-type SetBotInfoRequest struct {
-	CommandMeta
-	BotUserID   int64   `json:"bot_user_id"`
-	Name        *string `json:"name,omitempty"`
-	About       *string `json:"about,omitempty"`
-	Description *string `json:"description,omitempty"`
 }
 
 type SetPhoneRequest struct {
@@ -1946,11 +1923,7 @@ func (s *Service) SetVerified(ctx context.Context, req SetVerifiedRequest) (Comm
 			return CommandResult{}, err
 		}
 		details["updated_verified"] = updated.Verified
-		// The badge is a peer flag like scam/fake: the owner's own sessions on every
-		// device and the online accounts that already see the peer (contacts and
-		// private dialogs) get the fresh User at once through the same non-PTS
-		// updateUser fan-out, instead of only the owner's sessions.
-		if err := s.notifyUserModerationFlagsChanged(ctx, updated); err != nil {
+		if err := s.notifyUserChanged(ctx, updated); err != nil {
 			details["notify_error"] = err.Error()
 		}
 		return CommandResult{Message: "verified updated", Details: details}, nil
@@ -1984,6 +1957,18 @@ func (s *Service) SetUserFlags(ctx context.Context, req SetUserFlagsRequest) (Co
 		}
 		if req.DryRun {
 			return CommandResult{Message: "dry-run completed", Details: details}, nil
+		}
+		if req.FactChecker != nil {
+			setter, ok := s.users.(interface {
+				SetFactChecker(context.Context, int64, bool) error
+			})
+			if !ok {
+				return CommandResult{}, domain.ErrPeerModerationFlagsInvalid
+			}
+			if err := setter.SetFactChecker(ctx, req.UserID, *req.FactChecker); err != nil {
+				return CommandResult{}, err
+			}
+			return CommandResult{Message: "Fact-checker access updated", Details: map[string]any{"fact_checker": *req.FactChecker}}, nil
 		}
 		updated, err := s.users.SetScamFake(ctx, req.UserID, req.Scam, req.Fake)
 		if err != nil {
@@ -2055,7 +2040,6 @@ func (s *Service) SetUsername(ctx context.Context, req SetUsernameRequest) (Comm
 		if err != nil {
 			return CommandResult{}, err
 		}
-		domain.SetSystemBotProfile(updated)
 		details["updated_username"] = updated.Username
 		if err := s.notifyUserChanged(ctx, updated); err != nil {
 			details["notify_error"] = err.Error()
@@ -2069,7 +2053,7 @@ func (s *Service) SetProfile(ctx context.Context, req SetProfileRequest) (Comman
 	if req.UserID <= 0 {
 		return CommandResult{}, fmt.Errorf("user_id is required")
 	}
-	if domain.IsSystemUserID(req.UserID) {
+	if system, ok := domain.SystemUserByID(req.UserID); ok && !system.Bot {
 		return CommandResult{}, fmt.Errorf("system user profile cannot be changed")
 	}
 	if s == nil || s.users == nil {
@@ -2084,6 +2068,23 @@ func (s *Service) SetProfile(ctx context.Context, req SetProfileRequest) (Comman
 		}
 		if !found {
 			return CommandResult{}, domain.ErrUserNotFound
+		}
+		if req.BotAbout != nil || req.BotDescription != nil {
+			editor, ok := s.bots.(interface {
+				AdminBotCopy(context.Context, int64, string, string) error
+			})
+			if !u.Bot || !ok || req.BotAbout == nil || req.BotDescription == nil || len([]rune(*req.BotAbout)) > 120 || len([]rune(*req.BotDescription)) > 512 {
+				return CommandResult{}, domain.ErrBotInfoInvalid
+			}
+			if req.DryRun {
+				return CommandResult{Message: "Update bot about and description"}, nil
+			}
+			if err := editor.AdminBotCopy(ctx, req.UserID, strings.TrimSpace(*req.BotAbout), strings.TrimSpace(*req.BotDescription)); err != nil {
+				return CommandResult{}, err
+			}
+			u.About = strings.TrimSpace(*req.BotAbout)
+			_ = s.notifyUserChanged(ctx, u)
+			return CommandResult{Message: "Bot description updated"}, nil
 		}
 		details := map[string]any{
 			"previous_first_name": u.FirstName,
@@ -2215,9 +2216,7 @@ func (s *Service) SetAccountAvatar(ctx context.Context, req SetAccountAvatarRequ
 	if req.UserID <= 0 {
 		return CommandResult{}, fmt.Errorf("user_id is required")
 	}
-	// Built-in bots are editable; the official service account's avatar
-	// belongs to Server Settings -> Server identity.
-	if domain.IsSystemUserID(req.UserID) && !domain.IsSystemBotID(req.UserID) {
+	if system, ok := domain.SystemUserByID(req.UserID); ok && !system.Bot {
 		return CommandResult{}, fmt.Errorf("system user avatar cannot be changed")
 	}
 	if s == nil || s.users == nil || s.photos == nil {
@@ -2245,7 +2244,6 @@ func (s *Service) SetAccountAvatar(ctx context.Context, req SetAccountAvatarRequ
 		if _, _, err := s.photos.SetCurrentProfilePhotoKind(ctx, domain.PeerTypeUser, req.UserID, domain.ProfilePhotoKindProfile, photo.ID, int(s.now().Unix())); err != nil {
 			return CommandResult{Details: details}, err
 		}
-		domain.SetSystemBotPhoto(req.UserID, photo)
 		details["photo_id"] = strconv.FormatInt(photo.ID, 10)
 		if err := s.notifyUserChanged(ctx, u); err != nil {
 			details["notify_error"] = err.Error()
@@ -2264,9 +2262,7 @@ func (s *Service) SetAccountAvatarVideo(ctx context.Context, req SetAccountAvata
 	if req.UserID <= 0 {
 		return CommandResult{}, fmt.Errorf("user_id is required")
 	}
-	// Built-in bots are editable; the official service account's avatar
-	// belongs to Server Settings -> Server identity.
-	if domain.IsSystemUserID(req.UserID) && !domain.IsSystemBotID(req.UserID) {
+	if system, ok := domain.SystemUserByID(req.UserID); ok && !system.Bot {
 		return CommandResult{}, fmt.Errorf("system user avatar cannot be changed")
 	}
 	if s == nil || s.users == nil || s.photos == nil {
@@ -2294,7 +2290,6 @@ func (s *Service) SetAccountAvatarVideo(ctx context.Context, req SetAccountAvata
 		if _, _, err := s.photos.SetCurrentProfilePhotoKind(ctx, domain.PeerTypeUser, req.UserID, domain.ProfilePhotoKindProfile, photo.ID, int(s.now().Unix())); err != nil {
 			return CommandResult{Details: details}, err
 		}
-		domain.SetSystemBotPhoto(req.UserID, photo)
 		details["photo_id"] = strconv.FormatInt(photo.ID, 10)
 		if err := s.notifyUserChanged(ctx, u); err != nil {
 			details["notify_error"] = err.Error()
@@ -2508,85 +2503,6 @@ func (s *Service) DeleteBot(ctx context.Context, req DeleteBotRequest) (CommandR
 			details["notify_error"] = err.Error()
 		}
 		return CommandResult{Message: "bot deleted", Details: details}, nil
-	})
-}
-
-// SetBotInfo edits a bot's display name, about and description. Built-in bots
-// are allowed: their stored identity overrides the compiled seed.
-func (s *Service) SetBotInfo(ctx context.Context, req SetBotInfoRequest) (CommandResult, error) {
-	if s == nil || s.bots == nil || s.users == nil {
-		return CommandResult{}, fmt.Errorf("admin bot dependency is not configured")
-	}
-	if req.BotUserID <= 0 {
-		return CommandResult{}, fmt.Errorf("bot_user_id is required")
-	}
-	update := domain.BotInfoUpdate{}
-	for _, field := range []struct {
-		label    string
-		value    *string
-		max      int
-		required bool
-		set      *bool
-		out      *string
-	}{
-		{"name", req.Name, domain.MaxBotNameLength, true, &update.SetName, &update.Name},
-		{"about", req.About, domain.MaxBotAboutLen, false, &update.SetAbout, &update.About},
-		{"description", req.Description, domain.MaxBotDescriptionLen, false, &update.SetDescription, &update.Description},
-	} {
-		if field.value == nil {
-			continue
-		}
-		value := strings.TrimSpace(*field.value)
-		if field.required && value == "" {
-			return CommandResult{}, fmt.Errorf("bot %s is required", field.label)
-		}
-		if utf8.RuneCountInString(value) > field.max {
-			return CommandResult{}, fmt.Errorf("bot %s must be at most %d characters", field.label, field.max)
-		}
-		*field.set, *field.out = true, value
-	}
-	if !update.SetName && !update.SetAbout && !update.SetDescription {
-		return CommandResult{}, fmt.Errorf("nothing to change: name, about or description is required")
-	}
-	return s.runCommand(ctx, req.CommandMeta, ActionSetBotInfo, req.BotUserID, domain.Peer{}, req, func() (CommandResult, error) {
-		u, found, err := s.users.AdminUser(ctx, req.BotUserID)
-		if err != nil {
-			return CommandResult{}, err
-		}
-		if !found || !u.Bot {
-			return CommandResult{}, domain.ErrBotNotFound
-		}
-		name, about, description, err := s.bots.GetBotInfo(ctx, req.BotUserID)
-		if err != nil {
-			return CommandResult{}, err
-		}
-		details := map[string]any{"bot_user_id": req.BotUserID}
-		if update.SetName {
-			details["previous_name"], details["new_name"] = name, update.Name
-		}
-		if update.SetAbout {
-			details["previous_about"], details["new_about"] = about, update.About
-		}
-		if update.SetDescription {
-			details["previous_description"], details["new_description"] = description, update.Description
-		}
-		if req.DryRun {
-			return CommandResult{Message: "bot info update validated", Details: details}, nil
-		}
-		if _, err := s.bots.SetBotInfo(ctx, req.BotUserID, update); err != nil {
-			return CommandResult{Details: details}, err
-		}
-		updated, found, err := s.users.AdminUser(ctx, req.BotUserID)
-		if err != nil || !found {
-			// The write is committed; only the live refresh is degraded.
-			details["notify_error"] = "bot info saved, but the updated profile could not be reloaded"
-			return CommandResult{Message: "bot info updated", Details: details}, nil
-		}
-		domain.SetSystemBotProfile(updated)
-		if err := s.notifyUserChanged(ctx, updated); err != nil {
-			details["notify_error"] = err.Error()
-		}
-		return CommandResult{Message: "bot info updated", Details: details}, nil
 	})
 }
 
@@ -3085,41 +3001,6 @@ func (s *Service) SetChannelFlags(ctx context.Context, req SetChannelFlagsReques
 			details["notify_error"] = err.Error()
 		}
 		return CommandResult{Message: "channel flags updated", Details: details}, nil
-	})
-}
-
-// SetChannelFeedExcluded takes a broadcast channel out of For You or puts it
-// back; subscribers and the Added feed are not affected.
-func (s *Service) SetChannelFeedExcluded(ctx context.Context, req SetChannelFeedExcludedRequest) (CommandResult, error) {
-	if req.ChannelID <= 0 {
-		return CommandResult{}, fmt.Errorf("channel_id is required")
-	}
-	if s == nil || s.channels == nil || s.feed == nil {
-		return CommandResult{}, fmt.Errorf("admin feed dependency is not configured")
-	}
-	target := domain.Peer{Type: domain.PeerTypeChannel, ID: req.ChannelID}
-	return s.runCommand(ctx, req.CommandMeta, ActionSetChannelFeedExcluded, 0, target, req, func() (CommandResult, error) {
-		ch, err := s.channels.GetChannelByID(ctx, req.ChannelID)
-		if err != nil {
-			return CommandResult{}, err
-		}
-		if !ch.Broadcast || ch.Megagroup || ch.Monoforum {
-			return CommandResult{}, domain.ErrChannelInvalid
-		}
-		details := map[string]any{"title": ch.Title, "username": ch.Username, "excluded": req.Excluded}
-		if req.DryRun {
-			return CommandResult{Message: "dry-run completed", Details: details}, nil
-		}
-		changed, err := s.feed.SetChannelFeedExcluded(ctx, req.ChannelID, req.Excluded)
-		if err != nil {
-			return CommandResult{}, err
-		}
-		details["changed"] = changed
-		msg := "channel is back in For You"
-		if req.Excluded {
-			msg = "channel removed from For You"
-		}
-		return CommandResult{Message: msg, Details: details}, nil
 	})
 }
 
@@ -3640,6 +3521,9 @@ func (s *Service) DeleteStickerSet(ctx context.Context, req DeleteStickerSetRequ
 func (s *Service) CreateStickerSet(ctx context.Context, req CreateStickerSetRequest) (CommandResult, error) {
 	if s == nil || s.stickerSets == nil {
 		return CommandResult{}, domain.ErrStickerSetInvalid
+	}
+	if strings.EqualFold(filepath.Ext(req.FileName), ".zip") {
+		return s.importStickerPack(ctx, req)
 	}
 	if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.ShortName) == "" || strings.TrimSpace(req.Emoji) == "" {
 		return CommandResult{}, domain.ErrStickerSetFileInvalid

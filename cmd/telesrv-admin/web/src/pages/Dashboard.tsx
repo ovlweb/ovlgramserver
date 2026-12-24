@@ -22,11 +22,13 @@ import { ActionButton } from "../components/ActionButton";
 import { AddServerLinkModal } from "../components/AddServerLinkModal";
 import { useServerUpdate } from "../components/pageHeader";
 import { RestartOverlay, useAdminRestartWatcher } from "./ServerSettingsPage";
+import { DailyWalletActivity } from "./WalletEconomyPage";
 import { BarLineChart, Meter, Sparkline, TimeAreaChart } from "../components/charts";
 import { Alert } from "../components/ui";
 import { cacheGet, cacheKeys, cacheSet } from "../lib/cache";
 import { formatBytes, formatQuantity, formatRelative } from "../lib/format";
 import {
+  APP_CLIENTS,
   appBreakdown,
   appUsers,
   bucketKey,
@@ -44,6 +46,7 @@ import {
   permissionBroadcastsRead,
   permissionDashboardManage,
   permissionModerationReview,
+  permissionPremiumManage,
   permissionServerManage,
   permissionVerificationReview,
   useCan
@@ -52,6 +55,13 @@ import type { Navigate } from "../routing";
 import type { ActivityRange, DashboardActivity, DashboardResponse, OnlineCurve, StatsNote } from "../types";
 
 const num = (v: number | undefined) => (v === undefined ? "" : formatQuantity(String(v)));
+
+const appClientLabels: Record<(typeof APP_CLIENTS)[number], string> = {
+  android: "Android",
+  desktop: "Desktop",
+  web: "Web",
+  ios: "iOS"
+};
 
 export function Dashboard({ navigate }: { navigate: Navigate }) {
   // Both seeded from this session's last values, so the overview opens on
@@ -85,6 +95,7 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
   const canBots = useCan(permissionBotsRead);
   const canServer = useCan(permissionServerManage);
   const canModeration = useCan(permissionModerationReview);
+  const canManagePremium = useCan(permissionPremiumManage);
   const canVerification = useCan(permissionVerificationReview);
   const canNotes = useCan(permissionDashboardManage);
 
@@ -159,7 +170,7 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
           ? fetched
           : { ...fetched, storage: prev.storage, storage_as_of: prev.storage_as_of };
         cacheSet(cacheKeys.dashboard, res);
-        if (!cancelled) setData(res);
+        if (!cancelled) { setData(res); setError(""); }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Failed to load the overview");
       }
@@ -356,7 +367,7 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
           delta={
             today?.peak_online != null
               ? `peak today ${num(today.peak_online)} at ${utcTime(today.peak_online_at)} UTC`
-              : "seen in the last 5 minutes"
+              : "seen in the last 90 seconds"
           }
           live
         />
@@ -536,8 +547,8 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
             />
             <StatRow
               label="Apps today"
-              value={today?.apps ? `${num(appUsers(today, "android") ?? 0)} · ${num(appUsers(today, "ios") ?? 0)} · ${num(appUsers(today, "desktop") ?? 0)} · ${num(appUsers(today, "web") ?? 0)}` : "—"}
-              note="Android · iOS · Desktop · Web"
+              value={today?.apps ? APP_CLIENTS.map((client) => num(appUsers(today, client) ?? 0)).join(" · ") : "—"}
+              note={APP_CLIENTS.map((client) => appClientLabels[client]).join(" · ")}
             />
             <StatRow
               label="Calls today"
@@ -620,6 +631,8 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
         </div>
       </section>
 
+      <DailyWalletActivity openLedger={canManagePremium ? () => navigate("/test-gram") : undefined} />
+
       {historyDays.length > 0 && (
         <section className="overview-card">
           <header className="overview-card-head overview-card-head--wrap">
@@ -643,10 +656,7 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
                   <th>{"Notes"}</th>
                   <th className="num">{"Peak online"}</th>
                   <th className="num">{"Active"}</th>
-                  <th className="num">{"Android"}</th>
-                  <th className="num">{"iOS"}</th>
-                  <th className="num">{"Desktop"}</th>
-                  <th className="num">{"Web"}</th>
+                  {APP_CLIENTS.map((client) => <th key={client} className="num">{appClientLabels[client]}</th>)}
                   <th className="num">{"New accounts"}</th>
                   <th className="num">{"Messages"}</th>
                   <th className="num">{"Private"}</th>
@@ -699,7 +709,7 @@ export function Dashboard({ navigate }: { navigate: Navigate }) {
                       {d.peak_online != null ? num(d.peak_online) : "—"}
                     </td>
                     <td className="num">{d.active_users != null ? num(d.active_users) : "—"}</td>
-                    {(["android", "ios", "desktop", "web"] as const).map((c) => {
+                    {APP_CLIENTS.map((c) => {
                       const n = appUsers(d, c);
                       return (
                         <td key={c} className="num" title={appBreakdown(d, c)}>

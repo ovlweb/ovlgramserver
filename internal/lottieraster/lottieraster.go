@@ -8,9 +8,9 @@
 // Lottie, so this renders the thumb from it.
 //
 // It covers what sticker-style Lottie files use: shape and null layers with
-// parenting, groups, ellipse / rectangle / path / polystar geometry, solid and
+// parenting, nested precompositions, groups, ellipse / rectangle / path / polystar geometry, solid and
 // gradient fills and strokes, and transform/opacity at the chosen frame.
-// Masks, mattes, precomps, images, text, trim paths and repeaters are
+// Masks, mattes, images, text, trim paths and repeaters are
 // skipped, so anything relying on them comes out partial rather than failing.
 package lottieraster
 
@@ -78,6 +78,10 @@ func coverage(img *image.NRGBA) int {
 // ---- model ----
 
 type animation struct {
+	Assets []struct {
+		ID     string  `json:"id"`
+		Layers []layer `json:"layers"`
+	} `json:"assets"`
 	W      float64 `json:"w"`
 	H      float64 `json:"h"`
 	IP     float64 `json:"ip"`
@@ -86,16 +90,17 @@ type animation struct {
 }
 
 type layer struct {
-	Ty     int             `json:"ty"`
-	Ind    *int            `json:"ind"`
-	Parent *int            `json:"parent"`
-	IP     float64         `json:"ip"`
-	OP     float64         `json:"op"`
-	ST     float64         `json:"st"`
-	SR     float64         `json:"sr"`
-	Hidden bool            `json:"hd"`
-	KS     transform       `json:"ks"`
-	Shapes []shape         `json:"shapes"`
+	RefID  string    `json:"refId"`
+	Ty     int       `json:"ty"`
+	Ind    *int      `json:"ind"`
+	Parent *int      `json:"parent"`
+	IP     float64   `json:"ip"`
+	OP     float64   `json:"op"`
+	ST     float64   `json:"st"`
+	SR     float64   `json:"sr"`
+	Hidden bool      `json:"hd"`
+	KS     transform `json:"ks"`
+	Shapes []shape   `json:"shapes"`
 }
 
 type transform struct {
@@ -110,28 +115,28 @@ type transform struct {
 }
 
 type shape struct {
-	Ty     string    `json:"ty"`
-	Hidden bool      `json:"hd"`
-	Items  []shape   `json:"it"`
-	D      int       `json:"d"`
-	P      prop      `json:"p"`
-	S      prop      `json:"s"`
-	E      prop      `json:"e"`
-	R      prop      `json:"r"`
-	KS     prop      `json:"ks"`
-	C      prop      `json:"c"`
-	O      prop      `json:"o"`
-	W      prop      `json:"w"`
-	T      int       `json:"t"`
-	G      gradient  `json:"g"`
-	Rule   int       `json:"-"`
-	SY     int       `json:"sy"`
-	PT     prop      `json:"pt"`
-	IR     prop      `json:"ir"`
-	OR     prop      `json:"or"`
-	A      prop      `json:"a"`
-	SK     prop      `json:"sk"`
-	SA     prop      `json:"sa"`
+	Ty     string   `json:"ty"`
+	Hidden bool     `json:"hd"`
+	Items  []shape  `json:"it"`
+	D      int      `json:"d"`
+	P      prop     `json:"p"`
+	S      prop     `json:"s"`
+	E      prop     `json:"e"`
+	R      prop     `json:"r"`
+	KS     prop     `json:"ks"`
+	C      prop     `json:"c"`
+	O      prop     `json:"o"`
+	W      prop     `json:"w"`
+	T      int      `json:"t"`
+	G      gradient `json:"g"`
+	Rule   int      `json:"-"`
+	SY     int      `json:"sy"`
+	PT     prop     `json:"pt"`
+	IR     prop     `json:"ir"`
+	OR     prop     `json:"or"`
+	A      prop     `json:"a"`
+	SK     prop     `json:"sk"`
+	SA     prop     `json:"sa"`
 }
 
 type gradient struct {
@@ -146,11 +151,18 @@ func (s *shape) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		plain
 		R json.RawMessage `json:"r"`
+		D json.RawMessage `json:"d"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	*s = shape(raw.plain)
+	// Shape direction is numeric, while strokes use the same key for a dash array.
+	if len(raw.D) > 0 && raw.D[0] != '[' {
+		if err := json.Unmarshal(raw.D, &s.D); err != nil {
+			return err
+		}
+	}
 	if len(raw.R) == 0 {
 		return nil
 	}

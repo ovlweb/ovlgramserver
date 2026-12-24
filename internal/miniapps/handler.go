@@ -21,6 +21,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"telesrv/internal/clienttext"
 	"time"
 
 	"go.uber.org/zap"
@@ -93,6 +94,10 @@ type Tokens interface {
 
 // Config configures the handler.
 type Config struct {
+	Stickers      StickerStudio
+	Avatar        func(context.Context, int64) string
+	AvatarChanged func(context.Context, int64, int64)
+	SetAvatar     func(context.Context, int64, []byte) error
 	// Enabled is TELESRV_BUILTIN_MINIAPPS_ENABLED. Off: every path answers 404.
 	Enabled   bool
 	BotFather BotFatherBackend
@@ -169,6 +174,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 		if err != nil {
 			return err
 		}
+		if p == "bridge.js" {
+			body = append(append([]byte{}, clienttext.Browser...), body...)
+		}
 		sum := sha256.Sum256(body)
 		ctype := mime.TypeByExtension(path.Ext(p))
 		switch path.Ext(p) {
@@ -189,7 +197,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, err
 	}
 	funcs := template.FuncMap{"static": h.staticURL}
-	for _, name := range []string{"botfather", "premium"} {
+	for _, name := range []string{"botfather", "premium", "stickers"} {
 		page, err := template.New(name+".html").Funcs(funcs).ParseFS(assetsFS, "assets/"+name+".html")
 		if err != nil {
 			return nil, err
@@ -200,7 +208,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 	for _, origin := range cfg.FrameAncestors {
 		ancestors += " " + origin
 	}
-	h.pageCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
+	h.pageCSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; " +
 		"base-uri 'none'; form-action 'none'; frame-ancestors " + ancestors
 	return h, nil
 }
@@ -223,7 +231,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := r.URL.Path
+	if p == "/miniapps/locale" && r.Method == "GET" {
+		clienttext.Serve(w, r)
+		return
+	}
 	switch {
+	case strings.HasPrefix(p, "/miniapps/hosted/"):
+		if service, ok := h.cfg.BotFather.(interface {
+			ServeHosted(http.ResponseWriter, *http.Request)
+		}); ok {
+			service.ServeHosted(w, r)
+		} else {
+			http.NotFound(w, r)
+		}
 	case p == strings.TrimSuffix(BotFatherPath, "/") || p == strings.TrimSuffix(PremiumPath, "/"):
 		target := p + "/"
 		if r.URL.RawQuery != "" {
@@ -231,6 +251,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		apiHeaders(w)
 		http.Redirect(w, r, target, http.StatusMovedPermanently)
+	case p == "/miniapps/stickers/" && h.cfg.Stickers != nil:
+		h.servePage(w, r, "stickers", domain.StickersBotUser().Username)
+	case p == "/miniapps/api/stickers/packs" && h.cfg.Stickers != nil:
+		h.stickers(w, r)
 	case p == BotFatherPath && h.cfg.BotFather != nil:
 		h.servePage(w, r, "botfather", domain.BotFatherUser().Username)
 	case p == PremiumPath && h.cfg.Premium != nil:

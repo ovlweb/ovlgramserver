@@ -13,6 +13,7 @@ import (
 
 // registerMessages 注册 messages.* RPC handler。
 func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
+ registerRPC(d,tlprofile.SemanticMethodMessagesGetShareThemeBackdrops,func(ctx context.Context,req *tg.MessagesGetShareThemeBackdropsRequest)(any,error){return shareThemeBackdrops(req.Hash),nil})
 	registerRPC[*tg.MessagesRequestURLAuthRequest](d, tlprofile.SemanticMethodMessagesRequestURLAuth, func(ctx context.Context, req *tg.MessagesRequestURLAuthRequest) (any, error) {
 		return r.onMessagesRequestURLAuth(ctx, req)
 	})
@@ -153,6 +154,12 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 		return r.onMessagesSetDefaultHistoryTTL(ctx, layerRequest.
 			Period)
 	})
+	registerRPC[*tg.MessagesViewSponsoredMessageRequest](d, tlprofile.SemanticMethodMessagesViewSponsoredMessage, func(ctx context.Context, req *tg.MessagesViewSponsoredMessageRequest) (any, error) {
+		return r.onSponsoredEvent(ctx, req.RandomID)
+	})
+	registerRPC[*tg.MessagesClickSponsoredMessageRequest](d, tlprofile.SemanticMethodMessagesClickSponsoredMessage, func(ctx context.Context, req *tg.MessagesClickSponsoredMessageRequest) (any, error) {
+		return r.onSponsoredEvent(ctx, req.RandomID)
+	})
 	registerRPC[*tg.MessagesGetSponsoredMessagesRequest](d, tlprofile.SemanticMethodMessagesGetSponsoredMessages, func(ctx context.Context, layerRequest *tg.MessagesGetSponsoredMessagesRequest) (any, error) {
 		return r.onMessagesGetSponsoredMessages(ctx, layerRequest)
 	})
@@ -286,10 +293,6 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesGetAvailableEffectsRequest](d, tlprofile.SemanticMethodMessagesGetAvailableEffects, func(ctx context.Context, layerRequest *tg.MessagesGetAvailableEffectsRequest) (any, error) {
 		return r.onMessagesGetAvailableEffects(ctx, layerRequest.
 			Hash)
-	})
-	registerRPC[*tg.MessagesGetVoipModelsRequest](d, tlprofile.SemanticMethodMessagesGetVoipModels, func(ctx context.Context, layerRequest *tg.MessagesGetVoipModelsRequest) (any, error) {
-		return r.onMessagesGetVoipModels(ctx, layerRequest.
-			Version)
 	})
 	registerRPC[*tg.MessagesGetStickersRequest](d, tlprofile.SemanticMethodMessagesGetStickers, func(ctx context.Context, layerRequest *tg.MessagesGetStickersRequest) (any, error) {
 		return r.onMessagesGetStickers(ctx, layerRequest)
@@ -958,9 +961,6 @@ func (r *Router) registerMessages(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.MessagesGetDefaultTagReactionsRequest](d, tlprofile.SemanticMethodMessagesGetDefaultTagReactions, func(ctx context.Context, layerRequest *tg.MessagesGetDefaultTagReactionsRequest) (any, error) {
 		return r.onMessagesGetDefaultTagReactions(ctx, layerRequest.
 			Hash)
-	})
-	registerRPC[*tg.MessagesGetShareThemeBackdropsRequest](d, tlprofile.SemanticMethodMessagesGetShareThemeBackdrops, func(ctx context.Context, layerRequest *tg.MessagesGetShareThemeBackdropsRequest) (any, error) {
-		return shareThemeBackdrops(layerRequest.Hash), nil
 	})
 	registerRPC[*tg.MessagesSendVoteRequest](d, tlprofile.SemanticMethodMessagesSendVote, func(ctx context.Context, layerRequest *tg.MessagesSendVoteRequest) (any, error) {
 		return r.onMessagesSendVote(ctx, layerRequest)

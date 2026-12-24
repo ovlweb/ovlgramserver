@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +19,7 @@ import (
 	"telesrv/internal/domain"
 	"telesrv/internal/links"
 	"telesrv/internal/store"
+	"telesrv/internal/testwallet"
 )
 
 // blockChecker 报告 userID 是否 block 了 blockedUserID（store.ContactStore 子集）。
@@ -122,7 +122,6 @@ type RouterHooks interface {
 // TextDraftPusher 推送 @ChatBot AI 流式回复的 transient 文本草稿，由 rpc 层转换为
 // UpdateUserTyping/sendMessageTextDraftAction。它独立于普通 bot hooks，避免 BotFather
 // 和 @Stickers 的测试/依赖被 AI 对话能力污染。
-// entities 是草稿已渲染的 Markdown 格式（UTF-16 偏移）。
 type TextDraftPusher interface {
 	PushBotTextDraft(ctx context.Context, botUserID, userID, randomID int64, text string, entities []domain.MessageEntity)
 }
@@ -132,38 +131,39 @@ type TextDraftPusher interface {
 const replyLockStripes = 256
 
 // Service 提供 bot 账号业务。
+func WithChatBotKnowledge(knowledge string, replace bool) Option {
+	return func(s *Service) {
+		s.chatBotKnowledge = strings.TrimSpace(knowledge)
+		s.chatBotKnowledgeReplace = replace && s.chatBotKnowledge != ""
+	}
+}
+
 type Service struct {
-	starRefDisabled    bool // wave4-misc: TELESRV_STARREF_ENABLED=false
-	users              store.UserStore
-	bots               store.BotStore
-	messages           store.MessageStore
-	blocker            blockChecker
-	channels           publicChannelUsernameResolver
-	stickers           stickerSetCreator
-	installer          userStickerSetInstaller
-	aiChat             aiChatGenerator
-	verification       verificationApplications
-	customVerification customVerifications
-	verifierTargets    verifierBotTargets
-	gifCatalog         gifCatalogSource
-	premium            premiumSource
-	stars              starsClaimSource
-	// venues backs the @geo venue search bot (venuebot.go); nil answers every
-	// query with no places. venueLimiter/venueRatePerMin bound lookups per user.
-	venues          venueSearcher
-	venueLimiter    store.RateLimiter
-	venueRatePerMin int
+	starsTermsURL, premiumTermsURL string
+	chatBotKnowledge               string
+	chatBotKnowledgeReplace        bool
+	hosted                         *hostedRuntime
+	fragmentWallet                 *testwallet.Store
+	users                          store.UserStore
+	bots                           store.BotStore
+	messages                       store.MessageStore
+	blocker                        blockChecker
+	channels                       publicChannelUsernameResolver
+	stickers                       stickerSetCreator
+	installer                      userStickerSetInstaller
+	aiChat                         aiChatGenerator
+	verification                   verificationApplications
+	customVerification             customVerifications
+	verifierTargets                verifierBotTargets
+	gifCatalog                     gifCatalogSource
+	premium                        premiumSource
+	stars                          starsClaimSource
+	starRefDisabled                bool // wave4-misc: TELESRV_STARREF_ENABLED=false
 	// cryptoPay is @premiumbot's "Buy Stars" with crypto (premiumbot_crypto.go);
-	// nil or disabled hides it.
-	cryptoPay cryptoPaySource
-	// cryptoNPCheckouts: @premiumbot's open NOWPayments checkouts per user
-	// and package, so tapping a package again reuses its invoice.
-	cryptoNPMu        sync.Mutex
-	cryptoNPCheckouts map[premiumNPKey]premiumNPCheckout
-	starsMonthlyClaim int64
-	// starsPaidOnly: Premium and collectible usernames take purchased Stars
-	// only (the payment stores enforce it; the bot explains it).
-	starsPaidOnly             bool
+	// nil or disabled hides it. cryptoPhotos stores the invoice QR codes.
+	cryptoPay                 cryptoPaySource
+	cryptoPhotos              cryptoPhotoCreator
+	starsMonthlyClaim         int64
 	starsMonthlyClaimCooldown time.Duration
 	telegramLogin             *telegramloginapp.Service
 	hooks                     RouterHooks
@@ -173,20 +173,10 @@ type Service struct {
 	log                       *zap.Logger
 	now                       func() time.Time
 	chatBotStreamThrottle     time.Duration
-	// chatBotKnowledge is the operator's extra @ChatBot knowledge
-	// (TELESRV_CHATBOT_KNOWLEDGE_FILE); chatBotKnowledgeReplace drops the
-	// built-in OwpenGram knowledge in its favour. See WithChatBotKnowledge.
-	chatBotKnowledge        string
-	chatBotKnowledgeReplace bool
-	publicBaseURL           string
+	publicBaseURL             string
 	// premiumMiniAppURL is the @premiumbot mini app ("Open app" button); empty
 	// hides the button. See WithPremiumMiniAppURL.
 	premiumMiniAppURL string
-	// starsTermsURL / premiumTermsURL are this server's own terms pages
-	// (internal/terms), linked from the @premiumbot buy and about pages;
-	// empty links none. See WithTermsURLs.
-	starsTermsURL   string
-	premiumTermsURL string
 	// @premiumbot's collectible username shop (premiumbot_usernames.go): the
 	// registry it mints into, the price list and the on/off switch.
 	usernameRegistry     collectibleUsernameRegistry
@@ -218,6 +208,12 @@ type Service struct {
 
 // Option 调整 bots 服务的可选依赖。
 type Option func(*Service)
+
+func WithTestWallet(wallet *testwallet.Store) Option {
+	return func(s *Service) {
+		s.fragmentWallet = wallet
+	}
+}
 
 // WithLogger 注入日志器（缺省 zap.NewNop）。
 func WithLogger(log *zap.Logger) Option {
@@ -304,13 +300,6 @@ func WithGifCatalogSource(c gifCatalogSource) Option {
 // cooldown; amount<=0 leaves the command reporting itself unavailable (see
 // starsClaimSource/SetStarsSource -- the source dependency is wired
 // separately, post-construction).
-// WithStarsPaidOnly tells @PremiumBot that Premium and collectible usernames
-// are payable only with purchased Stars, so it shows that budget and explains
-// a refusal.
-func WithStarsPaidOnly(on bool) Option {
-	return func(s *Service) { s.starsPaidOnly = on }
-}
-
 func WithStarsMonthlyClaim(amount int64, cooldown time.Duration) Option {
 	return func(s *Service) {
 		s.starsMonthlyClaim = amount
@@ -436,16 +425,6 @@ func WithAIChatStreamThrottle(d time.Duration) Option {
 		if d >= 0 {
 			s.chatBotStreamThrottle = d
 		}
-	}
-}
-
-// WithChatBotKnowledge adds the operator's knowledge (already loaded with
-// LoadChatBotKnowledgeFile) to @ChatBot's system prompt. replace drops the
-// built-in OwpenGram knowledge instead of appending to it.
-func WithChatBotKnowledge(knowledge string, replace bool) Option {
-	return func(s *Service) {
-		s.chatBotKnowledge = strings.TrimSpace(knowledge)
-		s.chatBotKnowledgeReplace = replace && s.chatBotKnowledge != ""
 	}
 }
 
@@ -955,6 +934,7 @@ func (s *Service) SetBotInfo(ctx context.Context, botUserID int64, upd domain.Bo
 		return 0, err
 	}
 	s.invalidateBotReadCaches(ctx, botUserID)
+	s.notifyBotProfile(ctx, botUserID)
 	return version, nil
 }
 
@@ -980,7 +960,7 @@ func (s *Service) GetBotInfo(ctx context.Context, botUserID int64) (name, about,
 
 // SetBotMenuButton 设置 bot 的 menu button（per-bot 全局），返回新 bot_info_version。
 func (s *Service) SetBotMenuButton(ctx context.Context, botUserID int64, button domain.BotMenuButton) (int, error) {
-	button, err := normalizeBotMenuButton(button)
+	button, err := s.normalizeBotMenuButton(botUserID, button)
 	if err != nil {
 		return 0, err
 	}
@@ -999,7 +979,7 @@ func (s *Service) SetBotMenuButton(ctx context.Context, botUserID int64, button 
 
 // normalizeBotMenuButton validates a menu button and drops the fields its
 // type does not use.
-func normalizeBotMenuButton(button domain.BotMenuButton) (domain.BotMenuButton, error) {
+func (s *Service) normalizeBotMenuButton(botUserID int64, button domain.BotMenuButton) (domain.BotMenuButton, error) {
 	switch button.Type {
 	case domain.BotMenuButtonDefault, domain.BotMenuButtonCommands:
 		button.Text, button.URL = "", ""
@@ -1013,7 +993,7 @@ func normalizeBotMenuButton(button domain.BotMenuButton) (domain.BotMenuButton, 
 		// 强制 https（对齐官方 BUTTON_URL_INVALID）：menu button URL 经
 		// userFull.bot_info.menu_button 下发给所有交互用户的客户端 webview 入口，
 		// 拒绝 javascript:/file:/intent: 等非 https scheme，防 bot 投毒。
-		if u, err := url.Parse(button.URL); err != nil || u.Scheme != "https" || u.Host == "" {
+		if !s.validMenuURL(botUserID, button.URL) {
 			return domain.BotMenuButton{}, domain.ErrBotMenuButtonInvalid
 		}
 	default:
@@ -1145,4 +1125,21 @@ func randomInt64() (int64, error) {
 	v := int64(uint64(b[0])<<56 | uint64(b[1])<<48 | uint64(b[2])<<40 | uint64(b[3])<<32 |
 		uint64(b[4])<<24 | uint64(b[5])<<16 | uint64(b[6])<<8 | uint64(b[7]))
 	return v, nil
+}
+
+func (s *Service) AdminBotCopy(ctx context.Context, id int64, about, description string) error {
+	if s.hosted == nil {
+		return domain.ErrBotInfoInvalid
+	}
+	if _, err := s.hosted.db.Exec(ctx, "INSERT INTO custom_bot_copy VALUES($1) ON CONFLICT DO NOTHING", id); err != nil {
+		return err
+	}
+	_, err := s.SetBotInfo(ctx, id, domain.BotInfoUpdate{SetAbout: true, About: about, SetDescription: true, Description: description})
+	return err
+}
+
+func (s *Service) notifyBotProfile(ctx context.Context, id int64) {
+	if h, ok := s.hooks.(interface{ NotifyBotProfileChanged(context.Context, int64) }); ok {
+		h.NotifyBotProfileChanged(ctx, id)
+	}
 }

@@ -15,14 +15,12 @@ import {
   Magnifier,
   MapPin,
   PaperPlane,
-  Person,
   PersonGear,
   Pulse,
   Server,
   ShieldCheck,
   Smartphone,
-  Star,
-  TriangleExclamation
+  Star
 } from "@gravity-ui/icons";
 import { ChevronDown, CircleCheck, CircleOff, CircleX, Download, ImageOff, ImagePlus, Loader2, RefreshCw, Trash2, Upload, X } from "../components/icons";
 import { SignInMethodForm, changeImpact, presetLabel } from "../components/SignInMethod";
@@ -47,6 +45,7 @@ import { createPortal } from "react-dom";
 import { api, errorMessage } from "../api";
 import { ActionButton } from "../components/ActionButton";
 import { Meter, Sparkline } from "../components/charts";
+import { AIProviderSettings } from "../components/AIProviderSettings";
 import { StorageSettings, isStorageGroup } from "../components/StorageSettings";
 import { useServerUpdate } from "../components/pageHeader";
 import { Alert, LoadingSurface, Metric, PageFrame, SectionHead } from "../components/ui";
@@ -63,7 +62,7 @@ import { withBase } from "../lib/base";
 // on the right. Each .env group is its own section with its own Save, which
 // sends only the fields that changed -- the old single list of every key with
 // one Save at the bottom made a one-field change a scroll-and-hunt.
-type SettingsSection = "status" | "identity" | "signin" | "messages" | `env:${string}`;
+type SettingsSection = "status" | "identity" | "messages" | `env:${string}`;
 
 export function ServerSettingsPage({ focusKey = "" }: { focusKey?: string }) {
   // Status first: it is what the overview's "Update now" links to.
@@ -81,7 +80,10 @@ export function ServerSettingsPage({ focusKey = "" }: { focusKey?: string }) {
     // A save may have fixed (or caused) an invalid setting.
     refreshIssues();
     try {
-      setGroups(await api.serverEnv());
+      const groups = await api.serverEnv();
+      setGroups(groups.map(group => ({
+        ...group, fields: group.fields.filter(field => !field.key.startsWith("TELESRV_AD_"))
+      })).filter(group => group.fields.length));
     } catch (err) {
       setEnvError(errorMessage(err));
     }
@@ -105,9 +107,6 @@ export function ServerSettingsPage({ focusKey = "" }: { focusKey?: string }) {
   }, [groups, needle]);
 
   const activeGroup = section.startsWith("env:") ? groups.find((g) => `env:${g.title}` === section) : undefined;
-  // The phone, email and SMTP groups live under Sign-in method (its Advanced
-  // part), not as sections of their own; a search still finds their keys.
-  const navGroups = groups.filter((g) => !isSignInGroup(g));
 
   return (
     <PageFrame title={"Settings"}>
@@ -119,10 +118,9 @@ export function ServerSettingsPage({ focusKey = "" }: { focusKey?: string }) {
           </label>
           <SettingsNavItem icon={<Pulse />} label={"Status"} active={!needle && section === "status"} onClick={() => { setSearch(""); setSection("status"); }} />
           <SettingsNavItem icon={<Server />} label={"Identity"} active={!needle && section === "identity"} onClick={() => { setSearch(""); setSection("identity"); }} />
-          <SettingsNavItem icon={<Person />} label={"Sign-in method"} active={!needle && section === "signin"} onClick={() => { setSearch(""); setSection("signin"); }} />
           <SettingsNavItem icon={<Envelope />} label={"Login messages"} active={!needle && section === "messages"} onClick={() => { setSearch(""); setSection("messages"); }} />
-          {navGroups.length > 0 && <div className="settings-nav-label">{"Configuration"}</div>}
-          {navGroups.map((group) => (
+          {groups.length > 0 && <div className="settings-nav-label">{"Configuration"}</div>}
+          {groups.map((group) => (
             <SettingsNavItem
               key={group.title}
               icon={envGroupIcon(group.title)}
@@ -146,12 +144,18 @@ export function ServerSettingsPage({ focusKey = "" }: { focusKey?: string }) {
             <ServicesTab />
           ) : section === "identity" ? (
             <IdentitySection />
-          ) : section === "signin" ? (
-            groups.length > 0 ? <SignInMethodSection groups={groups} onSaved={loadEnv} /> : !envError && <LoadingSurface label={"Loading settings..."} />
           ) : section === "messages" ? (
             <LoginNotificationsSection />
           ) : activeGroup && isStorageGroup(activeGroup) ? (
             <StorageSettings group={activeGroup} onSaved={loadEnv} />
+          ) : activeGroup?.title === "AI Features" ? (
+            <>
+              <AIProviderSettings group={activeGroup} onSaved={loadEnv} />
+              <details className="section-block settings-panel">
+                <summary>Advanced AI settings</summary>
+                <EnvGroupPanel key={activeGroup.title} group={activeGroup} onSaved={loadEnv} />
+              </details>
+            </>
           ) : activeGroup ? (
             <EnvGroupPanel key={activeGroup.title} group={activeGroup} onSaved={loadEnv} showTitle />
           ) : (
@@ -286,7 +290,7 @@ function EnvGroupPanel({ group, onSaved, showTitle }: { group: EnvGroup; onSaved
                     type={field.sensitive ? "password" : "text"}
                     name={`env-${field.key}`}
                     value={value}
-                    placeholder={field.default_value || "not set"}
+                    placeholder={field.configured ? "Configured" : (field.default_value || "not set")}
                     onChange={(event) => setValues((prev) => ({ ...prev, [field.key]: event.target.value }))}
                     aria-label={field.key}
                     autoComplete={field.sensitive ? "new-password" : "off"}
@@ -323,121 +327,6 @@ function EnvGroupPanel({ group, onSaved, showTitle }: { group: EnvGroup; onSaved
         />
       </div>
     </section>
-  );
-}
-
-// --- Sign-in method ---------------------------------------------------
-
-// SignInMethodSection: how people sign up and sign in, as a choice of presets
-// (lib/signInPresets.ts) over the phone, email and SMTP .env keys. Saving
-// writes only the keys the preset changes, through the same update-server-env
-// action as every other section; the raw groups stay under Advanced.
-function SignInMethodSection({ groups, onSaved }: { groups: EnvGroup[]; onSaved: () => void }) {
-  const values = useMemo(() => envValues(groups), [groups]);
-  const initial = useMemo(() => formFromEnv(values), [values]);
-  const [form, setForm] = useState(initial);
-  useEffect(() => setForm(initial), [initial]);
-  const [overview, setOverview] = useState<SignInOverview | null>(null);
-  const [acknowledged, setAcknowledged] = useState(false);
-  const [savedPending, setSavedPending] = useState(false);
-  const restartWatcher = useAdminRestartWatcher();
-
-  const loadOverview = useCallback(() => {
-    api.signInOverview().then(setOverview).catch(() => undefined);
-  }, []);
-  useEffect(() => { loadOverview(); }, [loadOverview]);
-
-  const current = initial.method;
-  const changes = presetChanges(values, form);
-  const changedCount = Object.keys(changes).length;
-  const problems = changedCount > 0 ? presetFor(form.method).problems(form) : [];
-  const impact = changeImpact(current, form, overview?.accounts);
-  useEffect(() => setAcknowledged(false), [form.method]);
-  const counts = overview?.accounts;
-  const advancedGroups = groups.filter(isSignInGroup);
-  // Secrets never appear in the dialog's request preview.
-  const redact = Object.keys(changes).filter((k) => /PASSWORD|SECRET/.test(k));
-
-  return (
-    <div className="signin-settings">
-      <section className="section-block settings-panel">
-        <SectionHead title={"Sign-in method"} text={"How people create an account and sign in on this server. The apps follow this setting."} />
-        <div className="metric-row signin-metrics">
-          <Metric label={"In use"} value={presetLabel(current)} tone="good" />
-          <Metric label={"Accounts"} value={counts ? counts.accounts.toLocaleString() : "…"} loading={!overview} />
-          <Metric label={"Email accounts"} value={counts ? counts.email_signup.toLocaleString() : "…"} loading={!overview} />
-          <Metric label={"Phone accounts"} value={counts ? (counts.phone_with_email + counts.phone_only).toLocaleString() : "…"} loading={!overview} />
-        </div>
-        <SignInMethodForm form={form} onChange={setForm} current={current} />
-
-        {impact.lines.length > 0 && (
-          <div className="signin-impact">
-            <div className="signin-impact-head">
-              <TriangleExclamation />
-              <strong>{`Switching to ${presetLabel(form.method).toLowerCase()} sign-in affects existing accounts`}</strong>
-            </div>
-            <ul>
-              {impact.lines.map((line) => <li key={line}>{line}</li>)}
-            </ul>
-            {impact.ack && (
-              <label className="checkline">
-                <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
-                {" I understand which accounts will no longer be able to sign in on a new device"}
-              </label>
-            )}
-          </div>
-        )}
-        {problems.length > 0 && (
-          <ul className="signin-problems">
-            {problems.map((p) => <li key={p}>{p}</li>)}
-          </ul>
-        )}
-
-        <div className="settings-save-row">
-          <span className="settings-save-note">
-            {changedCount > 0
-              ? `${changedCount} setting${changedCount === 1 ? "" : "s"} to change · applies on the next restart`
-              : savedPending
-                ? "Saved. Restart the server to apply it."
-                : "Saved to .env; changes apply on the next restart."}
-          </span>
-          {changedCount > 0 && <button className="btn" type="button" onClick={() => setForm(initial)}>{"Discard"}</button>}
-          {changedCount === 0 && savedPending ? (
-            <ActionButton
-              tone="primary"
-              label={"Restart now"}
-              icon={<RefreshCw size={15} />}
-              path="/api/actions/restart-server"
-              payload={() => ({})}
-              onDone={() => void restartWatcher.watch()}
-            />
-          ) : (
-            <ActionButton
-              tone="warn"
-              label={changedCount > 0 ? `Save sign-in method` : "Save"}
-              path="/api/actions/update-server-env"
-              payload={() => ({ values: changes })}
-              previewRedact={redact}
-              disabled={changedCount === 0 || problems.length > 0 || (impact.ack && !acknowledged)}
-              onDone={() => { setSavedPending(true); onSaved(); loadOverview(); }}
-            />
-          )}
-        </div>
-      </section>
-
-      <details className="signin-advanced">
-        <summary>
-          <span className="signin-advanced-title">{"Advanced"}</span>
-          <span className="signin-advanced-hint">{"Every phone, email and SMTP setting, one by one"}</span>
-          <ChevronDown size={16} className="signin-advanced-chevron" />
-        </summary>
-        <div className="signin-advanced-body">
-          {advancedGroups.map((group) => <EnvGroupPanel key={group.title} group={group} onSaved={onSaved} showTitle />)}
-        </div>
-      </details>
-      {restartWatcher.waiting && <RestartOverlay timedOut={false} onDismiss={restartWatcher.dismiss} logLines={restartWatcher.logLines} />}
-      {restartWatcher.timedOut && <RestartOverlay timedOut={true} onDismiss={restartWatcher.dismiss} logLines={restartWatcher.logLines} />}
-    </div>
   );
 }
 

@@ -77,6 +77,31 @@ func (s *MessageStore) PayBotInvoice(ctx context.Context, invoiceID, payerID int
 			if err := creditBotPaymentTx(ctx, tx, domain.BotStarsCredit{BotUserID: invoice.BotUserID, PayerUserID: payerID, Amount: invoice.Amount, Reason: domain.StarsReasonBotInvoice, InvoiceKey: chargeID, Date: date}); err != nil {
 				return err
 			}
+			// Mint, activate and debit in the same transaction. A failed mint rolls back both balances.
+			if locked.BotUserID == domain.FragmentWalletBotUserID && locked.Payload == domain.WalletPack {
+				if locked.Currency != domain.PremiumCurrencyStars || locked.Amount <= 0 {
+					return domain.ErrBotInvoiceInvalid
+				}
+				tag, e := tx.Exec(ctx, `WITH credited AS (
+ UPDATE test_wallets SET balance=balance+$3 WHERE user_id=$2 AND activated
+ AND NOT EXISTS(SELECT 1 FROM account_restrictions WHERE user_id=$2 AND frozen) RETURNING balance)
+ INSERT INTO test_wallet_credits(command_id,recipient_id,username,amount,balance_after,actor,reason,source,payment_amount)
+ SELECT $1,$2,coalesce(u.username,''),$3,c.balance,'fragmentwalletbot','Stars purchase','stars',$4 FROM credited c JOIN users u ON u.id=$2 AND u.deleted_at IS NULL`, chargeID, payerID, domain.WalletPackAmount, locked.Amount)
+				if e != nil {
+					return e
+				}
+				if tag.RowsAffected() != 1 {
+					return domain.ErrBotInvoiceInvalid
+				}
+			}
+			if locked.BotUserID == domain.PremiumBotUserID && locked.Payload == domain.PremiumNumberPayload {
+				if locked.Amount != domain.PremiumNumberPrice || locked.Currency != domain.PremiumCurrencyStars {
+					return domain.ErrBotInvoiceInvalid
+				}
+				if _, _, err := purchaseNumber(ctx, tx, payerID, chargeID); err != nil {
+					return err
+				}
+			}
 			_, err = tx.Exec(ctx, `UPDATE bot_invoices SET paid=true,charge_id=$2,payer_user_id=$3,paid_at=$4 WHERE id=$1`, invoiceID, chargeID, payerID, date)
 			return err
 		},
@@ -105,6 +130,12 @@ func (s *MessageStore) RefundBotInvoice(ctx context.Context, botID, payerID int6
 			return err
 		}
 		if !invoice.Paid {
+			return domain.ErrBotInvoiceInvalid
+		}
+		if invoice.BotUserID == domain.FragmentWalletBotUserID && invoice.Payload == domain.WalletPack {
+			return domain.ErrBotInvoiceInvalid
+		}
+		if invoice.BotUserID == domain.PremiumBotUserID && invoice.Payload == domain.PremiumNumberPayload {
 			return domain.ErrBotInvoiceInvalid
 		}
 		if invoice.Refunded {

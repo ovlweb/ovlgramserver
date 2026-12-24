@@ -941,7 +941,7 @@ func (s *ChannelStore) readChannelHistoryOnce(ctx context.Context, req domain.Re
 			Forum:     channel.Forum,
 		}, nil
 	}
-	previous, unreadMark, err := s.channelReadHistoryState(ctx, req.ChannelID, req.UserID)
+	previous, unreadMark, err := channelReadHistoryState(ctx, s.db, req.ChannelID, req.UserID)
 	if err != nil {
 		return domain.ReadChannelHistoryResult{}, fmt.Errorf("read channel member state: %w", err)
 	}
@@ -968,7 +968,7 @@ func (s *ChannelStore) readChannelHistoryOnce(ctx context.Context, req domain.Re
 			_ = tx.Rollback(ctx)
 		}
 	}()
-	if err := tx.QueryRow(ctx, `SELECT read_inbox_max_id FROM channel_members WHERE channel_id = $1 AND user_id = $2`, req.ChannelID, req.UserID).Scan(&previous); err != nil {
+	if previous, _, err = channelReadHistoryState(ctx, tx, req.ChannelID, req.UserID); err != nil {
 		return domain.ReadChannelHistoryResult{}, fmt.Errorf("read channel member state: %w", err)
 	}
 	changed := maxID > previous
@@ -1004,11 +1004,11 @@ WHERE id = $1`, req.ChannelID, req.UserID, maxID); err != nil {
 	}
 	if _, err := tx.Exec(ctx, `
 UPDATE channel_members
-SET read_inbox_date = CASE WHEN read_inbox_max_id < $3 THEN $4 ELSE read_inbox_date END,
+SET read_inbox_date = CASE WHEN read_inbox_max_id <= $3 AND $5 THEN GREATEST(read_inbox_date,$4) ELSE read_inbox_date END,
     read_inbox_max_id = GREATEST(read_inbox_max_id, $3),
     unread_mark = false,
     updated_at = now()
-WHERE channel_id = $1 AND user_id = $2`, req.ChannelID, req.UserID, maxID, req.Date); err != nil {
+WHERE channel_id = $1 AND user_id = $2`, req.ChannelID, req.UserID, maxID, req.Date, changed); err != nil {
 		return domain.ReadChannelHistoryResult{}, fmt.Errorf("update channel member read: %w", err)
 	}
 	msg, _ := s.getChannelMessage(ctx, tx, req.ChannelID, channel.TopMessageID)
@@ -1030,9 +1030,15 @@ WHERE channel_id = $1 AND user_id = $2`, req.ChannelID, req.UserID, maxID, req.D
 	// later, and until then the cache still holds the pre-read unread count.
 	if s.dialogCacheActive(s.db) {
 		s.dialogCache.delete(req.UserID, req.ChannelID)
+		for _, receipt := range outboxUpdates {
+			s.dialogCache.delete(receipt.UserID, req.ChannelID)
+		}
 	}
 	if s.memberCacheActive(s.db) {
 		s.memberCache.delete(req.ChannelID, req.UserID)
+		for _, receipt := range outboxUpdates {
+			s.memberCache.delete(req.ChannelID, receipt.UserID)
+		}
 	}
 	// still_unread_count goes into a durable updateReadChannelInbox that the
 	// user's other devices apply verbatim (and replay from getDifference after
@@ -1074,11 +1080,20 @@ func (s *ChannelStore) refreshChannelReadBounds(ctx context.Context, channel *do
 	return nil
 }
 
-func (s *ChannelStore) channelReadHistoryState(ctx context.Context, channelID, userID int64) (readInboxMaxID int, unreadMark bool, err error) {
-	err = s.db.QueryRow(ctx, `
-SELECT read_inbox_max_id, unread_mark
-FROM channel_members
-WHERE channel_id = $1 AND user_id = $2`, channelID, userID).Scan(&readInboxMaxID, &unreadMark)
+// Sending moves the member inbox past the sender's own message without
+// generating a read receipt. Use the last explicit dialog read in that
+// case, so a racing readHistory can still acknowledge earlier senders.
+// Preserve the member cursor for joins, skipped deliveries and deletions.
+func channelReadHistoryState(ctx context.Context, db sqlcgen.DBTX, channelID, userID int64) (readInboxMaxID int, unreadMark bool, err error) {
+	err = db.QueryRow(ctx, `
+SELECT CASE WHEN last_msg.sender_user_id=m.user_id AND NOT last_msg.deleted
+             AND d.read_inbox_max_id < m.read_inbox_max_id
+       THEN GREATEST(m.available_min_id,d.read_inbox_max_id)
+       ELSE m.read_inbox_max_id END, m.unread_mark
+FROM channel_members m
+LEFT JOIN channel_dialogs d ON d.channel_id=m.channel_id AND d.user_id=m.user_id
+LEFT JOIN channel_messages last_msg ON last_msg.channel_id=m.channel_id AND last_msg.id=m.read_inbox_max_id
+WHERE m.channel_id = $1 AND m.user_id = $2`, channelID, userID).Scan(&readInboxMaxID, &unreadMark)
 	return readInboxMaxID, unreadMark, err
 }
 

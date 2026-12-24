@@ -131,7 +131,7 @@ GROUP BY 1`, start.Unix())
 		// signal the database has.
 		if err := s.pool.QueryRow(gctx, `
 SELECT
-  count(*) FILTER (WHERE last_seen_at > extract(epoch FROM now() - interval '1 day')::bigint),
+  count(*) FILTER (WHERE last_seen_at >= extract(epoch FROM date_trunc('day', now(), 'UTC'))::bigint),
   count(*) FILTER (WHERE last_seen_at > extract(epoch FROM now() - interval '7 days')::bigint),
   count(*) FILTER (WHERE last_seen_at > extract(epoch FROM now() - interval '30 days')::bigint)
 FROM users

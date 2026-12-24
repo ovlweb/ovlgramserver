@@ -109,6 +109,13 @@ func tgMessageMedia(m *domain.MessageMedia) tg.MessageMediaClass {
 			return &tg.MessageMediaEmpty{}
 		}
 		return tgTodoMedia(*m.Todo)
+	case domain.MessageMediaKindVideoStream:
+		if m.VideoStream != nil {
+			return &tg.MessageMediaVideoStream{Call: &tg.InputGroupCall{
+				ID: m.VideoStream.CallID, AccessHash: m.VideoStream.CallAccessHash,
+			}}
+		}
+		return &tg.MessageMediaEmpty{}
 	case domain.MessageMediaKindWidget:
 		if m.Widget == nil {
 			return &tg.MessageMediaEmpty{}
@@ -732,6 +739,19 @@ func effectDocumentIDs(effects []domain.AvailableEffect) []int64 {
 
 // ---- sticker sets ----
 
+// Emoji clients keep the document vector under the pack hash. A preview
+// format repair must move that hash even when the pack membership is stable.
+func stickerSetWireHash(set domain.StickerSet) int {
+	if set.Kind != domain.StickerSetKindEmoji && !set.Emojis {
+		return set.Hash
+	}
+	hash := (set.Hash ^ 0x185c2921) & 0x7fffffff
+	if hash == 0 {
+		return 1
+	}
+	return hash
+}
+
 func tgStickerSet(set domain.StickerSet) tg.StickerSet {
 	out := tg.StickerSet{
 		Archived:   set.Archived,
@@ -745,7 +765,7 @@ func tgStickerSet(set domain.StickerSet) tg.StickerSet {
 		Title:      set.Title,
 		ShortName:  set.ShortName,
 		Count:      set.Count,
-		Hash:       set.Hash,
+		Hash:       stickerSetWireHash(set),
 	}
 	if set.Installed {
 		date := set.InstalledDate

@@ -442,6 +442,9 @@ func TestMessagesGetFeaturedStickersSurfacesSeededSets(t *testing.T) {
 	if !ok || emojiFull.Count != 1 {
 		t.Fatalf("featured emoji = %T count %v, want 1 emoji set", emoji, emojiFull)
 	}
+	if set, ok := emojiFull.Sets[0].(*tg.StickerSetFullCovered); !ok || len(set.Documents) != 1 {
+		t.Fatalf("featured emoji uses %T, want the full cover accepted by the Android picker", emojiFull.Sets[0])
+	}
 }
 
 func TestMessagesGetOldFeaturedStickersExcludesCurrentFeatured(t *testing.T) {

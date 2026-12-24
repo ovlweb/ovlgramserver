@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:grid;place-content:center;text-align:center;min-height:100dvh;background:radial-gradient(ellipse at 50% 35%,#182c52,#080d1a 68%);color:white;font:16px system-ui;touch-action:manipulation}
+header{letter-spacing:.4em;color:#72ffe3}canvas{width:min(86vw,56vh);margin:18px auto}button{color:#061928;background:#72ffe3;border:0;border-radius:99px;padding:16px;font:bold 16px system-ui}p{color:#bad4ef}
+</style>
+<header>ORBIT</header><canvas width="800" height="800"></canvas><button>Start</button><p aria-live="polite">Tap when the light enters the arc</p>
+<script>
+const g=document.querySelector("canvas").getContext("2d"),btn=document.querySelector("button"),hint=document.querySelector("p");
+const tau=2*Math.PI;let score=0,theta=0,goal=2,last=0,playing=false;
+function arc(radius,start,end,width,color){
+ g.beginPath();g.arc(400,400,radius,start,end);g.strokeStyle=color;g.lineWidth=width;g.lineCap="round";g.stroke()
+}
+function frame(t){
+ if(playing)theta=(theta+Math.min(t-last,50)*Math.min(.005,.0016+score*.0002))%tau;
+ last=t;g.clearRect(0,0,800,800);arc(322,0,tau,8,"#364963");
+ arc(322,goal-.36,goal+.36,30,"#72ffe3");g.shadowColor="white";g.shadowBlur=32;
+ arc(322,theta,theta+.001,38,"white");g.shadowBlur=0;g.fillStyle="white";g.textAlign="center";
+ g.font="600 168px system-ui";g.fillText(score,400,455);requestAnimationFrame(frame)
+}
+function hit(){
+ if(!playing){score=theta=0;goal=2;playing=true;btn.textContent="Stop light";hint.textContent="Tap inside the mint arc";return}
+ if(Math.cos(theta-goal)>=Math.cos(.36)){score++;goal=(goal+2+Math.random()*2)%tau;hint.textContent="Perfect · Keep going"}
+ else{playing=false;btn.textContent="Play again";hint.textContent="Final score · "+score}
+}
+document.addEventListener("click",hit);
+document.addEventListener("keydown",e=>{if(e.code==="Space"){e.preventDefault();if(!e.repeat)hit()}});
+requestAnimationFrame(frame)
+</script></html>

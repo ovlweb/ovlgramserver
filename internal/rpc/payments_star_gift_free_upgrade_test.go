@@ -10,6 +10,15 @@ import (
 
 // Auction gifts can carry a collectible pool with no upgrade fee. The price 0
 // must still be advertised while the pool has supply, and never without one.
+func TestPrivateGiftUpgradeUsesMessageReference(t *testing.T) {
+	gift := &domain.MessageStarGiftAction{GiftID: 1, PeerUserID: 21, CanUpgrade: true, PrepaidUpgradeHash: "sender"}
+	owner := tgMessageActionStarGiftForViewer(gift, 21).(*tg.MessageActionStarGift)
+	sender := tgMessageActionStarGiftForViewer(gift, 22).(*tg.MessageActionStarGift)
+	if owner.Peer != nil || owner.PrepaidUpgradeHash != "" || !owner.CanUpgrade || sender.CanUpgrade || sender.PrepaidUpgradeHash != "sender" {
+		t.Fatal("incorrect recipient or sender upgrade route")
+	}
+}
+
 func TestStarGiftFreeUpgradeProjectionRequiresAvailablePool(t *testing.T) {
 	for _, available := range []bool{false, true} {
 		gift := domain.StarGift{ID: 1, UpgradeStars: 0}

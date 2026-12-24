@@ -95,9 +95,8 @@ func TestCryptoInvoiceCommandsValidate(t *testing.T) {
 	if err != nil || fake.resolves != 1 || res.Message != "invoice resolved" {
 		t.Fatalf("resolve: %+v %v", res, err)
 	}
-	// Crypto payments off: old invoices can still be settled by hand.
 	fake.enabled = false
-	if _, err := svc.ResolveCryptoInvoice(ctx, CryptoPayInvoiceRequest{CommandMeta: meta("cp-off", false), InvoiceID: 17}); err != nil || fake.resolves != 2 {
-		t.Fatalf("resolve while off: %v (resolves=%d)", err, fake.resolves)
+	if _, err := svc.ResolveCryptoInvoice(ctx, CryptoPayInvoiceRequest{CommandMeta: meta("cp-off", false), InvoiceID: 17}); err == nil {
+		t.Fatal("disabled receiver accepted a command")
 	}
 }

@@ -2,7 +2,6 @@ import { EyeOff, ShieldOff } from "./components/icons";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { StatusScreen } from "./components/StatusScreen";
 import type { Navigate } from "./routing";
-import type { AccountIdentity } from "./types";
 // Permission names exactly as the backend spells them
 // (cmd/telesrv-admin/security.go). "*" is the wildcard an operator configures for
 // a full-access session.
@@ -44,6 +43,7 @@ export const permissionBroadcastsRead = "broadcasts.read";
 export const permissionStorageRead = "storage.read";
 export const permissionStorageManage = "storage.manage";
 export const permissionContentRead = "content.read";
+export const permissionUsernamesManage = "usernames.manage";
 export const permissionContentManage = "content.manage";
 export const permissionUsernamesRead = "usernames.read";
 export const permissionDashboardRead = "dashboard.read";
@@ -60,32 +60,25 @@ type SessionFlags = {
   // granted (even "*"), because the feature is not fully finished rather than
   // merely restricted.
   hideThirdPartyVerification: boolean;
-  // Mirrors AdminSession.account_identity: what accounts on this server sign
-  // in with. Not a permission either -- it decides whether the panel shows an
-  // account's email or its phone, and whether a phone can be set.
-  accountIdentity: AccountIdentity;
 };
 
 const PermissionsContext = createContext<SessionFlags>({
   permissions: [],
-  hideThirdPartyVerification: true,
-  accountIdentity: "phone"
+  hideThirdPartyVerification: true
 });
 
 export function PermissionsProvider({
   permissions,
   hideThirdPartyVerification = true,
-  accountIdentity = "phone",
   children
 }: {
   permissions: readonly string[];
   hideThirdPartyVerification?: boolean;
-  accountIdentity?: AccountIdentity;
   children: ReactNode;
 }) {
   const value = useMemo(
-    () => ({ permissions, hideThirdPartyVerification, accountIdentity }),
-    [permissions, hideThirdPartyVerification, accountIdentity]
+    () => ({ permissions, hideThirdPartyVerification }),
+    [permissions, hideThirdPartyVerification]
   );
   return <PermissionsContext.Provider value={value}>{children}</PermissionsContext.Provider>;
 }
@@ -110,12 +103,6 @@ export function useCan(permission: string): boolean {
 // useCan, this is never overridden by a "*" session -- see SessionFlags.
 export function useThirdPartyVerificationHidden(): boolean {
   return useContext(PermissionsContext).hideThirdPartyVerification;
-}
-
-// useAccountIdentity reports whether accounts on this server sign in with an
-// email or a phone number (TELESRV_EMAIL_SIGNUP_ENABLE, as .env reads now).
-export function useAccountIdentity(): AccountIdentity {
-  return useContext(PermissionsContext).accountIdentity;
 }
 
 // PermissionGate is what a direct URL hits: without the right the operator gets

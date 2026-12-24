@@ -1,0 +1,509 @@
+// The crypto payment receiver's wallet page: one button turns crypto
+// payments on (the server creates and keeps its own wallet), then balances,
+// withdrawals (the server signs and sends), the audited "Show recovery
+// phrase", and an Advanced section with the packages, rates, chain, RPC,
+// confirmations and auto-sweep.
+//
+// No key material is created, typed or signed in this browser. The only
+// secret that ever reaches it is the recovery phrase, on an explicit,
+// confirmed and audited request; it lives in the action dialog's state and
+// is dropped when the dialog closes.
+
+import { ArrowsRotateRight } from "@gravity-ui/icons";
+import { useEffect, useMemo, useState } from "react";
+import { api, errorMessage } from "../api";
+import { ActionButton } from "../components/ActionButton";
+import { DataTable, type Column } from "../components/DataTable";
+import { AlertTriangle, Eye, KeyRound, Power, Send, ShieldCheck } from "../components/icons";
+import { Alert, Badge, Metric, SectionHead, Summary } from "../components/ui";
+import { isEvmAddress, settingsPayload, short, type FieldMode, type FieldState } from "../lib/cryptoWallet";
+import { formatDate, formatRelative } from "../lib/format";
+import type {
+  CryptoAddressView,
+  CryptoAssetBalance,
+  CryptoPaySettingsView,
+  CryptoPendingView,
+  CryptoSettingValue,
+  CryptoSweepView,
+  CryptoWalletView
+} from "../types";
+
+function nonZero(list: CryptoAssetBalance[] | null | undefined): CryptoAssetBalance[] {
+  return (list ?? []).filter((b) => b.raw !== "0" && b.raw !== "");
+}
+
+function NetworkBadge({ testnet }: { testnet: boolean }) {
+  return testnet ? <Badge tone="warn">TESTNET</Badge> : <Badge tone="danger">MAINNET</Badge>;
+}
+
+function SourceBadge({ v }: { v: CryptoSettingValue }) {
+  if (v.source === "panel") return <Badge tone="good">panel</Badge>;
+  if (v.source === "env") return <Badge>.env</Badge>;
+  if (v.source === "wallet") return <Badge tone="good">server wallet</Badge>;
+  return <Badge>default</Badge>;
+}
+
+function conflictMessage(err: unknown): string | undefined {
+  return /conflict|version/i.test(errorMessage(err)) ? "The settings were changed elsewhere meanwhile: reload the page and try again." : undefined;
+}
+
+export function CryptoWalletTab() {
+  const [settings, setSettings] = useState<CryptoPaySettingsView | null>(null);
+  const [wallet, setWallet] = useState<CryptoWalletView | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function load(refresh = false) {
+    setBusy(true);
+    setError("");
+    try {
+      const [s, w] = await Promise.all([api.cryptoPaySettings(), api.cryptoWallet(refresh)]);
+      setSettings(s);
+      setWallet(w);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    void load(false);
+  }, []);
+
+  if (!settings) {
+    return (
+      <>
+        {error && <Alert>{error}</Alert>}
+        {!error && <p className="muted-cell">{busy ? "Loading…" : ""}</p>}
+      </>
+    );
+  }
+
+  const hot = wallet?.server_wallet;
+  const reload = () => void load(true);
+  return (
+    <>
+      {error && <Alert>{error}</Alert>}
+      <StatusSection view={settings} hot={hot} onChanged={reload} />
+      {hot?.exists && <ServerWalletSection hot={hot} />}
+      {settings.watch_only_xpub && (
+        <p className="muted-cell">
+          Older watch-only key <span className="mono">{settings.watch_only_xpub}</span>: payments to its addresses are still watched and credited. Its
+          coins can only be moved with its own recovery phrase, offline, with the <span className="mono">cryptopay-sweep</span> tool.
+        </p>
+      )}
+      <SectionHead
+        title="Balances"
+        text={wallet ? `Read from the chain ${formatRelative(wallet.fetched_at)}.` : undefined}
+        action={
+          <button className="btn icon-text" type="button" onClick={() => void load(true)} disabled={busy}>
+            <ArrowsRotateRight className={busy ? "spin" : undefined} /> Refresh balances
+          </button>
+        }
+      />
+      {wallet && !wallet.ready && !wallet.chains.length && (
+        <p className="muted-cell">{hot?.exists ? wallet.error || "The wallet is not ready." : "No wallet yet: Enable crypto payments creates it."}</p>
+      )}
+      {wallet?.chains.map((cw) => <ChainSection key={cw.chain.key} cw={cw} canWithdraw={!!hot?.exists && hot.key_ready} onChanged={reload} />)}
+      {wallet && <PendingTable rows={wallet.pending} />}
+      {wallet && <SweepsTable rows={wallet.sweeps ?? []} />}
+      <AdvancedSection view={settings} onChanged={reload} />
+    </>
+  );
+}
+
+function StatusSection({ view, hot, onChanged }: { view: CryptoPaySettingsView; hot: CryptoWalletView["server_wallet"]; onChanged: () => void }) {
+  const problems = view.enable_problems ?? [];
+  return (
+    <section aria-label="Payment provider" className={`provider-card ${view.apply_error ? "state-problem" : view.active ? "state-enabled" : ""}`}>
+      <div className="provider-card-head">
+        <span className="provider-icon"><Power size={18} /></span>
+        <div className="provider-title">
+          <strong>Direct crypto payments</strong>
+          <span>Customers pay for Stars directly to your server wallet.</span>
+        </div>
+      </div>
+      <div className="metric-row">
+        <Metric label="Crypto payments" value={view.active ? "On" : "Off"} tone={view.active ? "good" : "neutral"} />
+        <Metric label="Network" value={view.testnet ? "Testnet" : view.active ? "Mainnet" : "—"} tone={view.testnet ? "warn" : "neutral"} />
+        <Metric label="Server wallet" value={hot?.exists ? (hot.key_ready ? "Ready" : "Key missing") : "None yet"} tone={hot?.exists ? (hot.key_ready ? "good" : "danger") : "neutral"} />
+        <Metric label="Settings version" value={String(view.version)} />
+      </div>
+      {view.apply_error && <Alert>{view.apply_error}</Alert>}
+      {(view.placeholder_packages || view.placeholder_rates) && (
+        <div className="wallet-warning">
+          <AlertTriangle size={15} />
+          <span>
+            {view.placeholder_packages && "The Stars packages are the built-in placeholder prices. "}
+            {view.placeholder_rates && "The coin rates are the built-in placeholder (ETH = $3000). "}
+            Set your own in Advanced before going to mainnet; mainnet refuses the placeholder rates.
+          </span>
+        </div>
+      )}
+      <div className="wallet-actions">
+        {!view.active && (
+          <ActionButton
+            tone="primary"
+            label={hot?.exists ? "Turn crypto payments on" : "Enable crypto payments"}
+            icon={<Power size={15} />}
+            path="/api/actions/cryptopay-enable"
+            payload={() => ({ expected_version: view.version })}
+            onError={conflictMessage}
+            onDone={onChanged}
+          />
+        )}
+        {view.active && (
+          <ActionButton
+            tone="warn"
+            label="Turn crypto payments off"
+            icon={<Power size={15} />}
+            path="/api/actions/cryptopay-settings"
+            payload={() => ({ expected_version: view.version, enabled: { mode: "set", value: "false" } })}
+            onError={conflictMessage}
+            onDone={onChanged}
+          />
+        )}
+      </div>
+      {!view.active && !hot?.exists && (
+        <p className="muted-cell">
+          Enabling creates the server's own wallet: a new recovery phrase, stored encrypted in the database with a key that is written to the
+          server's .env (TELESRV_CRYPTOPAY_WALLET_KEY) the first time. Back up that .env line, or the recovery phrase (Show recovery phrase, after
+          enabling): without either, the coins on the wallet cannot be recovered if the server is lost.
+        </p>
+      )}
+      {!view.active && problems.length > 0 && (
+        <Alert>
+          Crypto payments cannot be turned on yet: {problems.join(" ")}
+        </Alert>
+      )}
+    </section>
+  );
+}
+
+function ServerWalletSection({ hot }: { hot: NonNullable<CryptoWalletView["server_wallet"]> }) {
+  return (
+    <>
+      <SectionHead title="Server wallet" text="The server holds the keys: it receives payments, and sends withdrawals you confirm here." />
+      {!hot.key_ready && hot.key_problem && <Alert>{hot.key_problem}</Alert>}
+      <div className="wallet-summary">
+        <Summary label="Key id" value={hot.key_id ?? ""} mono />
+        <Summary label="Created" value={hot.created_at ? `${formatDate(hot.created_at)}${hot.created_by ? ` by ${hot.created_by}` : ""}` : ""} />
+        <Summary label="Wallet key" value={hot.key_ready ? `TELESRV_CRYPTOPAY_WALLET_KEY${hot.env_file ? ` in ${hot.env_file}` : ""}` : "missing"} mono />
+      </div>
+      <div className="wallet-actions">
+        <ActionButton
+          tone="danger"
+          label="Show recovery phrase"
+          icon={<Eye size={15} />}
+          path="/api/actions/cryptopay-recovery-phrase"
+          payload={() => ({})}
+          disabled={!hot.key_ready}
+          secretField="recovery_phrase"
+          secretWords
+        />
+      </div>
+    </>
+  );
+}
+
+function ChainSection({ cw, canWithdraw, onChanged }: { cw: CryptoWalletView["chains"][number]; canWithdraw: boolean; onChanged: () => void }) {
+  const assets = useMemo(() => [cw.chain.native, ...cw.chain.tokens], [cw.chain]);
+  const columns: Column<CryptoAddressView>[] = [
+    { key: "index", label: "#", className: "mono", sortValue: (r) => r.index, render: (r) => r.index },
+    {
+      key: "address",
+      label: "Address",
+      sortValue: (r) => r.address,
+      render: (r) =>
+        r.address_url ? (
+          <a className="mono" href={r.address_url} target="_blank" rel="noreferrer noopener" title={r.address}>
+            {short(r.address)}
+          </a>
+        ) : (
+          <span className="mono" title={r.address}>{short(r.address)}</span>
+        )
+    },
+    {
+      key: "key",
+      label: "Key",
+      sortValue: (r) => (r.current_key ? 0 : 1),
+      render: (r) => (r.current_key ? <Badge tone="good">server wallet</Badge> : <Badge tone="warn">{`watch-only ${short(r.key_id, 8, 4)}`}</Badge>)
+    },
+    {
+      key: "invoices",
+      label: "Invoices",
+      align: "right",
+      sortValue: (r) => r.invoices,
+      render: (r) => (
+        <span>
+          {r.invoices}
+          {r.open_invoices > 0 && <span className="cell-sub"> {r.open_invoices} open</span>}
+        </span>
+      )
+    },
+    ...assets.map(
+      (a): Column<CryptoAddressView> => ({
+        key: `bal-${a.symbol}`,
+        label: a.symbol,
+        align: "right",
+        firstDir: "desc",
+        sortValue: (r) => Number(r.balances?.find((b) => b.symbol === a.symbol)?.amount ?? 0),
+        render: (r) => {
+          if (r.error) return <span className="danger-text" title={r.error}>error</span>;
+          const b = r.balances?.find((x) => x.symbol === a.symbol);
+          return b && b.raw !== "0" ? <span className="mono">{b.amount}</span> : <span className="muted-cell">0</span>;
+        }
+      })
+    ),
+    {
+      key: "last",
+      label: "Last invoice",
+      firstDir: "desc",
+      sortValue: (r) => new Date(r.last_invoice_at).getTime() || 0,
+      render: (r) => <span title={formatDate(r.last_invoice_at)}>{formatRelative(r.last_invoice_at)}</span>
+    }
+  ];
+  return (
+    <section className="wallet-chain">
+      <SectionHead title={cw.chain.name} text={`Chain id ${cw.chain.network_id} · RPC ${cw.chain.rpc_url || "default"}`} action={<NetworkBadge testnet={cw.chain.testnet} />} />
+      {cw.error && <Alert>{cw.error}</Alert>}
+      {cw.truncated && <Alert>Only the first addresses are listed.</Alert>}
+      <div className="metric-row">
+        {assets.map((a) => {
+          const s = cw.sweepable?.find((b) => b.symbol === a.symbol);
+          const t = cw.totals?.find((b) => b.symbol === a.symbol);
+          return <Metric key={a.symbol} label={`${a.symbol} (server wallet${t && s && t.raw !== s.raw ? `; ${t.amount} with watch-only keys` : ""})`} value={s?.amount ?? "0"} mono />;
+        })}
+        <Metric label="Deposit addresses" value={String(cw.addresses.length)} />
+      </div>
+      <DataTable columns={columns} rows={cw.addresses} rowKey={(r) => `${r.key_id}/${r.index}`} empty="No deposit addresses yet: they appear with the first invoice." />
+      {canWithdraw && <WithdrawPanel chain={cw.chain.key} testnet={cw.chain.testnet} sweepable={cw.sweepable} onDone={onChanged} />}
+    </section>
+  );
+}
+
+function WithdrawPanel({ chain, testnet, sweepable, onDone }: { chain: string; testnet: boolean; sweepable: CryptoAssetBalance[] | null; onDone: () => void }) {
+  const [to, setTo] = useState("");
+  const funds = nonZero(sweepable);
+  const valid = isEvmAddress(to);
+  return (
+    <div className="wallet-withdraw">
+      <h3>
+        <Send size={15} /> Withdraw
+      </h3>
+      <p className="muted-cell">
+        Sends everything on the server wallet's addresses on this chain ({funds.length ? funds.map((b) => `${b.amount} ${b.symbol}`).join(" + ") : "nothing yet"}) to
+        your address, minus the network fee. The dry run shows the exact transactions before anything is sent.
+      </p>
+      <div className="wallet-dest">
+        <label className="form-field">
+          <span>Destination address</span>
+          <input className="mono" value={to} onChange={(e) => setTo(e.target.value)} placeholder="0x…" autoComplete="off" spellCheck={false} />
+        </label>
+        <ActionButton
+          tone="danger"
+          label={testnet ? "Withdraw (testnet)" : "Withdraw"}
+          icon={<Send size={15} />}
+          path="/api/actions/cryptopay-withdraw"
+          payload={() => ({ chain, to: to.trim() })}
+          disabled={!valid || funds.length === 0}
+          onDone={() => {
+            setTo("");
+            onDone();
+          }}
+        />
+      </div>
+      {to.trim() !== "" && !valid && <p className="danger-text">Enter an address of 0x and 40 hex characters.</p>}
+    </div>
+  );
+}
+
+function PendingTable({ rows }: { rows: CryptoPendingView[] }) {
+  const columns: Column<CryptoPendingView>[] = [
+    { key: "invoice", label: "Invoice", className: "mono", render: (r) => `#${r.invoice_id}` },
+    { key: "amount", label: "Amount", align: "right", render: (r) => <span><span className="mono">{r.amount}</span> {r.asset}<span className="cell-sub"> {r.chain}</span></span> },
+    { key: "conf", label: "Confirmations", align: "right", render: (r) => `${r.confirmations}/${r.required}` },
+    {
+      key: "tx",
+      label: "Transaction",
+      render: (r) =>
+        r.tx_url ? (
+          <a className="mono" href={r.tx_url} target="_blank" rel="noreferrer noopener">{short(r.tx_hash)}</a>
+        ) : (
+          <span className="mono">{short(r.tx_hash)}</span>
+        )
+    },
+    { key: "to", label: "To", render: (r) => <span className="mono" title={r.address}>{short(r.address)}</span> },
+    { key: "seen", label: "Seen", render: (r) => <span title={formatDate(r.first_seen_at)}>{formatRelative(r.first_seen_at)}</span> }
+  ];
+  return (
+    <section className="wallet-chain">
+      <SectionHead title="Incoming, waiting for confirmations" />
+      <DataTable columns={columns} rows={rows} rowKey={(r) => `${r.invoice_id}/${r.tx_hash}`} empty="No payments waiting for confirmations." />
+    </section>
+  );
+}
+
+function SweepsTable({ rows }: { rows: CryptoSweepView[] }) {
+  const columns: Column<CryptoSweepView>[] = [
+    { key: "when", label: "When", render: (r) => <span title={formatDate(r.created_at)}>{formatRelative(r.created_at)}</span> },
+    { key: "kind", label: "Kind", render: (r) => (r.kind === "auto" ? <Badge>auto-sweep</Badge> : <Badge tone="good">{r.actor || "manual"}</Badge>) },
+    { key: "amounts", label: "Amounts", render: (r) => <span className="mono">{r.amounts}</span> },
+    { key: "to", label: "To", render: (r) => <span className="mono" title={r.destination}>{short(r.destination)}<span className="cell-sub"> {r.chain}</span></span> },
+    { key: "fee", label: "Fee", render: (r) => <span className="mono">{r.fee}</span> },
+    {
+      key: "result",
+      label: "Transactions",
+      render: (r) => (
+        <span title={(r.tx_hashes ?? []).join("\n")}>
+          {r.sent} sent{r.failed > 0 && <span className="danger-text">, {r.failed} failed</span>}
+        </span>
+      )
+    }
+  ];
+  return (
+    <section className="wallet-chain">
+      <SectionHead title="Withdrawals" />
+      <DataTable columns={columns} rows={rows} rowKey={(r) => String(r.id)} empty="No withdrawals yet." />
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Advanced settings
+// ---------------------------------------------------------------------------
+
+const advancedFields = ["packages", "rates", "chains", "rpc_url", "confirmations", "auto_sweep_to", "auto_sweep_min"] as const;
+type FieldName = (typeof advancedFields)[number];
+
+const fieldLabels: Record<FieldName, string> = {
+  packages: "Stars packages",
+  rates: "Coin rates (USD)",
+  chains: "Chains",
+  rpc_url: "RPC URL",
+  confirmations: "Confirmations",
+  auto_sweep_to: "Auto-sweep to",
+  auto_sweep_min: "Auto-sweep above"
+};
+
+const fieldHints: Record<FieldName, string> = {
+  packages: "stars:USD price, comma separated, e.g. 100:1.99,500:8.99. The apps' Top Up and Gift Stars screens show these.",
+  rates: "SYMBOL:USD price of one coin, e.g. ETH:3000,USDC:1. Fixed rates: update them when prices move.",
+  chains: "Chain keys, e.g. sepolia (testnet) or ethereum,base.",
+  rpc_url: "One URL for one chain, or chain=url,… . Shown masked: it may contain an API key.",
+  confirmations: "Blocks before a payment counts, e.g. 12 or sepolia=3,base=10.",
+  auto_sweep_to: "A cold address of yours: the server sends the wallet's coins there when they pass the threshold below. Empty = off.",
+  auto_sweep_min: "Native coin amount that triggers the auto-sweep, e.g. 0.5."
+};
+
+function emptyFields(): Record<FieldName, FieldState> {
+  const out = {} as Record<FieldName, FieldState>;
+  for (const f of advancedFields) out[f] = { mode: "keep", value: "" };
+  return out;
+}
+
+function AdvancedSection({ view, onChanged }: { view: CryptoPaySettingsView; onChanged: () => void }) {
+  const [fields, setFields] = useState(emptyFields);
+  const values: Record<FieldName, CryptoSettingValue> = {
+    packages: view.packages,
+    rates: view.rates,
+    chains: view.chains,
+    rpc_url: view.rpc_url,
+    confirmations: view.confirmations,
+    auto_sweep_to: view.auto_sweep_to,
+    auto_sweep_min: view.auto_sweep_min
+  };
+  const changes = advancedFields.filter((f) => fields[f].mode !== "keep");
+  const required: FieldName[] = ["packages", "rates", "chains", "confirmations"];
+  const invalid = changes.some((f) => fields[f].mode === "set" && required.includes(f) && !fields[f].value.trim());
+
+  function setField(name: FieldName, patch: Partial<FieldState>) {
+    setFields((cur) => ({ ...cur, [name]: { ...cur[name], ...patch } }));
+  }
+
+  return (
+    <details className="wallet-advanced">
+      <summary>
+        <strong>Advanced</strong> <span className="muted-cell">packages, rates, chain, RPC, confirmations, auto-sweep</span>
+      </summary>
+      <p className="muted-cell">Saved here, these override .env and apply at once, without a restart. “Use .env” removes the override.</p>
+      <div className="wallet-summary">
+        <Summary label="Receiving key" value={`${view.xpub.value || "none"} (${view.xpub.source === "wallet" ? "server wallet" : view.xpub.source})`} mono />
+        <Summary label="Chains in effect" value={(view.chain_list ?? []).map((c) => `${c.name} (${c.confirmations} conf.)`).join(", ") || "—"} />
+      </div>
+      <div className="table-wrap">
+        <table className="data-table wallet-settings">
+          <thead>
+            <tr>
+              <th>Setting</th>
+              <th>In effect</th>
+              <th>.env</th>
+              <th>Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {advancedFields.map((name) => {
+              const v = values[name] ?? { value: "", source: "default", env_value: "" };
+              const f = fields[name];
+              const placeholder = (name === "packages" && view.placeholder_packages) || (name === "rates" && view.placeholder_rates);
+              return (
+                <tr key={name}>
+                  <td>
+                    <strong>{fieldLabels[name]}</strong>
+                    <div className="cell-sub">{fieldHints[name]}</div>
+                  </td>
+                  <td>
+                    <span className="mono">{v.value || "—"}</span> <SourceBadge v={v} /> {placeholder && <Badge tone="warn">placeholder</Badge>}
+                  </td>
+                  <td className="mono muted-cell">{v.env_value || "—"}</td>
+                  <td>
+                    <div className="wallet-change">
+                      <select value={f.mode} onChange={(e) => setField(name, { mode: e.target.value as FieldMode, value: f.value || (e.target.value === "set" ? v.value : "") })} aria-label={`Change ${fieldLabels[name]}`}>
+                        <option value="keep">Keep</option>
+                        <option value="set">Set</option>
+                        <option value="env" disabled={v.source !== "panel"}>Use .env</option>
+                      </select>
+                      {f.mode === "set" && (
+                        <input
+                          className="mono"
+                          value={f.value}
+                          onChange={(e) => setField(name, { value: e.target.value })}
+                          placeholder={name === "rpc_url" ? "empty = the chain's public default" : name.startsWith("auto_sweep") ? "empty = off" : ""}
+                          autoComplete="off"
+                          spellCheck={false}
+                          aria-label={fieldLabels[name]}
+                        />
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="wallet-actions">
+        <button className="btn" type="button" disabled={changes.length === 0} onClick={() => setFields(emptyFields())}>
+          Reset
+        </button>
+        <ActionButton
+          tone="warn"
+          label={changes.length ? `Save and apply (${changes.map((c) => fieldLabels[c].toLowerCase()).join(", ")})` : "Save and apply"}
+          icon={<ShieldCheck size={15} />}
+          path="/api/actions/cryptopay-settings"
+          disabled={changes.length === 0 || invalid}
+          payload={() => settingsPayload(view.version, fields)}
+          onError={conflictMessage}
+          onDone={() => {
+            setFields(emptyFields());
+            onChanged();
+          }}
+        />
+      </div>
+      <p className="muted-cell">
+        <KeyRound size={13} /> The receiving key is the server wallet's. A watch-only xpub can still be set in .env (TELESRV_CRYPTOPAY_XPUB) on a
+        server without a server wallet.
+      </p>
+    </details>
+  );
+}

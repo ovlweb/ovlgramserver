@@ -142,6 +142,9 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 		return nil
 	}
 	switch m.ServiceAction.Kind {
+	case domain.MessageServiceActionGram:
+		a := m.ServiceAction
+		return &tg.MessageActionGramTransfer{Amount: a.GramAmount, PeerAddress: a.GramAddress, TransactionID: a.GramTransaction}
 	case domain.MessageServiceActionManagedBotCreated: // wave5-managed
 		if m.ServiceAction.ManagedBotID == 0 {
 			return &tg.MessageActionEmpty{}
@@ -170,7 +173,7 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 		if payment == nil || payment.ChargeID == "" {
 			return &tg.MessageActionEmpty{}
 		}
-		if msg.Out {
+		if msg.Out || (msg.OwnerUserID > 0 && msg.From.Type == domain.PeerTypeUser && msg.From.ID == msg.OwnerUserID) {
 			// The payer's own copy (sent by the payer into the bot's
 			// chat) is messageActionPaymentSent, as on Telegram: "You
 			// transferred <amount> to <bot>". Android's payment form also
@@ -195,7 +198,7 @@ func tgMessageServiceAction(msg domain.Message) tg.MessageActionClass {
 		applyPaymentSentMeExtras(sentMe, payment) // wave3-money
 		return sentMe
 	case domain.MessageServiceActionStarGift:
-		return tgMessageActionStarGift(m.ServiceAction.StarGift)
+		return tgMessageActionStarGiftForViewer(m.ServiceAction.StarGift, msg.OwnerUserID)
 	case domain.MessageServiceActionStarGiftUnique:
 		return tgMessageActionStarGiftUniqueForViewer(m.ServiceAction.StarGiftUnique, msg.OwnerUserID)
 	case domain.MessageServiceActionStarGiftOffer:

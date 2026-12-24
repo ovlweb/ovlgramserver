@@ -37,7 +37,7 @@ func TestServerLandingOffersAddServerLink(t *testing.T) {
 		"HomeGram",
 		"Our family server",
 		"203.0.113.7:2398",
-		"Add to OwpenGram",
+		"Add to Client",
 		// html/template escapes & in attributes.
 		"owpg://addserver?host=203.0.113.7&amp;port=2398",
 		`<link rel="canonical" href="https://me.example.org/">`,

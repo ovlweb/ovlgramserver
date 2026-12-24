@@ -132,15 +132,7 @@ func (r *Router) onChannelsGetChannels(ctx context.Context, ids []tg.InputChanne
 			}
 			continue
 		}
-		if view, ok := byID[ref.ID]; ok {
-			if inputChannelAccessHashMatches(ref, view.Channel) {
-				chats = append(chats, tgChannelChatForView(userID, view))
-			}
-			continue
-		}
-		// Telegram returns a deleted channel as channelForbidden instead of
-		// omitting it; clients then drop the dialog.
-		if view, ok := r.deletedChannelForbiddenView(ctx, userID, ref); ok {
+		if view, ok := byID[ref.ID]; ok && inputChannelAccessHashMatches(ref, view.Channel) {
 			chats = append(chats, tgChannelChatForView(userID, view))
 		}
 	}
@@ -320,7 +312,7 @@ func (r *Router) channelFullReadView(ctx context.Context, userID int64, input tg
 		view, err = r.deps.Channels.GetChannel(ctx, userID, ref.ID)
 	}
 	if err != nil {
-		return domain.ChannelView{}, r.channelLookupErr(ctx, userID, ref, err)
+		return domain.ChannelView{}, channelInvalidErr(err)
 	}
 	if !inputChannelAccessHashMatches(ref, view.Channel) {
 		return domain.ChannelView{}, channelInvalidErr(domain.ErrChannelPrivate)

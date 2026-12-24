@@ -91,6 +91,18 @@ func (c *swrCache[T]) withMaxStale(d time.Duration) *swrCache[T] {
 	return c
 }
 
+// snapshot refreshes asynchronously so optional metrics never block Overview.
+func (c *swrCache[T]) snapshot() (T, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	age := time.Since(c.at)
+	if (!c.loaded || age > c.fresh) && !c.refreshing {
+		c.refreshing = true
+		go c.refresh()
+	}
+	return c.value, c.loaded && (c.maxStale == 0 || age <= c.maxStale)
+}
+
 func (c *swrCache[T]) Get(ctx context.Context) (T, error) {
 	value, _, err := c.GetAt(ctx)
 	return value, err

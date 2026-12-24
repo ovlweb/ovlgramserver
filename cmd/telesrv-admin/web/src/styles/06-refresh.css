@@ -2202,407 +2202,101 @@
   border-radius: 6px;
 }
 
-/* Red text for a failed check (CryptoSettings connection test, server settings). */
-.danger-text {
-  color: var(--danger);
-}
+/* --- Crypto payments: wallet page (CryptoWallet.tsx) ----------------------- */
 
-/* --- Shared settings blocks (components/settingsUi.tsx) -------------------- */
-
-/* Secondary lines inside a table cell. */
-.cell-sub {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.cell-lines {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.cell-lines.align-end {
-  align-items: flex-end;
-}
-
-/* Row actions in a table: compact buttons side by side, not full-height stacks. */
-.data-table .action-stack {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.data-table .action-stack .btn {
-  min-height: 0;
-}
-
-.choice-card-badge {
-  margin-left: 8px;
-  padding: 1px 7px;
-  color: var(--good);
-  background: var(--good-tint);
-  border: 1px solid var(--good-border);
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  vertical-align: 1px;
-}
-
-.segmented {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  padding: 3px;
-  background: var(--input-bg);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-}
-
-.segmented button {
-  min-height: 28px;
-  padding: 0 12px;
-  color: var(--muted);
-  background: transparent;
-  border: 0;
-  border-radius: 7px;
-  cursor: pointer;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.segmented button:hover:not(:disabled) {
-  color: var(--text);
-}
-
-.segmented button.active {
-  color: var(--heading);
-  background: var(--panel-strong);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-
-.segmented button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-/* Read-only facts: label on the left, value on the right, one per row. */
-.facts {
-  display: grid;
-  margin: 0;
-}
-
-.fact {
-  display: grid;
-  grid-template-columns: minmax(120px, 200px) minmax(0, 1fr);
-  align-items: center;
-  gap: 16px;
-  padding: 9px 0;
-  border-top: 1px solid var(--line);
-}
-
-.fact:first-child {
-  border-top: 0;
-}
-
-.fact dt {
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-.fact dd {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--text);
-  font-size: 13px;
-}
-
-.fact-sub {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.fact-copy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-
-.fact-copy .mono {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* A section that opens on click. */
-.disclosure {
-  min-width: 0;
-  border-top: 1px solid var(--line);
-}
-
-.section-head + .disclosure,
-.disclosure:first-child {
-  border-top: 0;
-}
-
-.disclosure + .disclosure {
-  margin-top: 0;
-}
-
-.disclosure > summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 0;
-  cursor: pointer;
-  list-style: none;
-}
-
-.disclosure > summary::-webkit-details-marker {
-  display: none;
-}
-
-.disclosure-text {
-  display: grid;
-  flex: 1 1 auto;
-  min-width: 0;
-  gap: 2px;
-}
-
-.disclosure-text strong {
-  color: var(--heading);
-  font-size: 13.5px;
-}
-
-.disclosure-text span {
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-.disclosure-chevron {
-  flex: none;
-  color: var(--muted);
-  transition: transform 140ms ease;
-}
-
-.disclosure[open] > summary .disclosure-chevron {
-  transform: rotate(180deg);
-}
-
-.disclosure > summary:hover .disclosure-chevron,
-.disclosure > summary:hover .disclosure-text strong {
-  color: var(--brand-strong);
-}
-
-.disclosure-body {
-  display: grid;
-  gap: 12px;
-  padding-bottom: 6px;
-}
-
-.section-block > .facts,
-.section-block > .metric-row {
-  margin-bottom: 4px;
-}
-
-.section-block > .metric-row + .facts,
-.section-block > .alert + .facts {
-  margin-top: 8px;
-}
-
-.section-block > .facts + .disclosure {
-  margin-top: 8px;
-}
-
-.status-hero.idle .status-hero-dot {
-  background: var(--muted-2);
-  box-shadow: 0 0 0 4px var(--panel-strong);
-}
-
-.good-text {
-  color: var(--good);
-}
-
-.field-error {
-  margin: 0;
-  color: var(--danger-text);
-  font-size: 12.5px;
-}
-
-.readonly-setting {
-  display: grid;
-  gap: 4px;
-}
-
-/* --- Sign-in method (components/SignInMethod.tsx) --------------------------- */
-
-.signin-settings {
-  display: grid;
-  gap: 16px;
-}
-
-.signin-form {
-  display: grid;
-  gap: 16px;
-}
-
-.signin-metrics {
-  margin-bottom: 16px;
-}
-
-.signin-group {
-  display: grid;
-  gap: 4px;
-}
-
-.signin-group-title {
-  margin: 4px 0 0;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.signin-lead {
-  margin: 0;
-  color: var(--text-soft);
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.signin-port {
-  flex: 0 0 84px !important;
-  width: 84px !important;
-}
-
-.signin-note,
-.signin-impact {
+.wallet-warning {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
   padding: 10px 12px;
-  margin-top: 8px;
-  color: var(--text-soft);
-  background: var(--panel-subtle);
-  border: 1px solid var(--line);
+  color: var(--warn);
+  background: var(--warn-tint);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius-sm);
-  font-size: 12.5px;
-  line-height: 1.5;
 }
 
-.signin-note svg {
+.wallet-warning svg {
   flex: none;
   margin-top: 2px;
 }
 
-.signin-note.warn,
-.signin-impact {
-  color: var(--warn);
-  background: var(--warn-tint);
-  border-color: var(--warn-border);
-}
-
-.signin-impact {
+.mnemonic-grid {
   display: grid;
-  gap: 8px;
-  margin-top: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+  user-select: none;
 }
 
-.signin-impact-head {
+.mnemonic-grid li {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--panel-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
 }
 
-.signin-impact-head strong {
-  color: var(--heading);
-  font-size: 13px;
+.mnemonic-grid li span {
+  min-width: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: right;
 }
 
-.signin-impact ul {
-  display: grid;
-  gap: 4px;
-  margin: 0;
-  padding-left: 22px;
-  color: var(--text-soft);
-}
-
-.signin-impact .checkline {
-  color: var(--heading);
+.mnemonic-grid li strong {
+  font-family: var(--mono, ui-monospace, monospace);
   font-weight: 600;
 }
 
-.signin-problems {
+.wallet-summary {
   display: grid;
-  gap: 2px;
-  margin: 12px 0 0;
-  padding-left: 18px;
-  color: var(--danger-text);
-  font-size: 12.5px;
-}
-
-.signin-advanced {
-  min-width: 0;
-}
-
-.signin-advanced > summary {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  cursor: pointer;
-  list-style: none;
-}
-
-.signin-advanced > summary::-webkit-details-marker {
-  display: none;
-}
-
-.signin-advanced-title {
-  color: var(--heading);
-  font-size: 13.5px;
-  font-weight: 700;
-}
-
-.signin-advanced-hint {
-  flex: 1 1 auto;
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-.signin-advanced-chevron {
-  color: var(--muted);
-  transition: transform 140ms ease;
-}
-
-.signin-advanced[open] > summary .signin-advanced-chevron {
-  transform: rotate(180deg);
-}
-
-.signin-advanced-body {
-  display: grid;
-  gap: 16px;
-  margin-top: 16px;
-}
-
-/* The wizard is narrow: settings rows stack, the presets sit one per row. */
-.setup-wizard-panel .choice-grid {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.setup-wizard-panel .settings-field {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 8px;
+  margin: 10px 0;
 }
 
+.wallet-summary .summary-item strong {
+  overflow-wrap: anywhere;
+}
+
+.wallet-settings td {
+  vertical-align: top;
+  white-space: normal;
+}
+
+.wallet-settings td .cell-sub {
+  max-width: 360px;
+}
+
+.wallet-settings td .mono {
+  overflow-wrap: anywhere;
+}
+
+.wallet-change {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.wallet-change input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.wallet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.wallet-chain {
+  margin-top: 22px;
+}
 .setup-wizard-panel .settings-field-control {
   justify-content: flex-start;
 }
@@ -2651,111 +2345,61 @@
   color: var(--heading);
 }
 
-/* A panel inside a card: the connection test result. */
-.crypto-inset {
-  display: grid;
-  gap: 10px;
+.wallet-withdraw {
+  margin-top: 14px;
   padding: 14px;
-  background: var(--panel-subtle);
   border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
 }
 
-.crypto-inset-head {
+.wallet-withdraw h3 {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 15px;
+}
+
+.wallet-dest {
+  display: flex;
+  align-items: flex-end;
   gap: 8px;
 }
 
-.crypto-inset-head svg {
-  color: var(--muted);
+.wallet-dest .form-field {
+  flex: 1;
 }
 
-.crypto-inset-head strong {
-  color: var(--heading);
-  font-size: 13.5px;
+.danger-text {
+  color: var(--danger);
 }
 
-.crypto-inset-head span {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12.5px;
+.wallet-advanced {
+  min-width: 0;
+  margin-top: 22px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
 }
 
-.unit-input select[aria-label="Sandbox outcome"] {
-  flex: 1 1 0;
-  width: 0;
+.wallet-advanced > summary {
+  cursor: pointer;
+  list-style-position: inside;
 }
 
-@media (max-width: 900px) {
-  .fact {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
+.wallet-advanced[open] > summary {
+  margin-bottom: 10px;
+}
+
+@media (max-width: 720px) {
+  .mnemonic-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .crypto-inset-head span {
-    margin-left: 0;
+  .wallet-dest {
+    flex-direction: column;
+    align-items: stretch;
   }
-}
-
-/* Invoice status: badges on one line, the payment notes wrap under them. */
-.crypto-status {
-  width: 200px;
-  max-width: 200px;
-}
-
-.crypto-status .cell-badges {
-  flex-wrap: nowrap;
-}
-
-.crypto-status .cell-sub {
-  white-space: normal;
-}
-
-/* Stars packages: a compact table; packages below the minimum are dimmed. */
-.crypto-packages {
-  width: 100%;
-  max-width: 560px;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.crypto-packages th {
-  padding: 6px 10px;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  text-align: left;
-  border-bottom: 1px solid var(--line);
-}
-
-.crypto-packages td {
-  padding: 5px 10px;
-  border-bottom: 1px solid var(--line);
-  white-space: nowrap;
-}
-
-.crypto-packages th:nth-child(2),
-.crypto-packages th:nth-child(3),
-.crypto-packages td:nth-child(2),
-.crypto-packages td:nth-child(3) {
-  text-align: right;
-}
-
-.crypto-packages tr:last-child td {
-  border-bottom: 0;
-}
-
-.crypto-packages tr.off td:not(:last-child) {
-  color: var(--muted);
-  text-decoration: line-through;
-}
-
-.crypto-packages-input {
-  width: 100%;
-  min-height: 64px;
-  resize: vertical;
 }
 
 /* Payments › Providers (PaymentProviders.tsx): one card per payment provider,

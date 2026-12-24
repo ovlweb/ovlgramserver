@@ -553,9 +553,13 @@ func (r *Router) photosPhotoForSelf(ctx context.Context, userID int64, photo dom
 	return out
 }
 
+func (r *Router) NotifyBotAvatar(ctx context.Context, owner, id int64, photo domain.Photo) {
+	r.photosPhotoForBotTarget(ctx, owner, id, photo, domain.ProfilePhotoKindProfile)
+}
+
 func (r *Router) photosPhotoForBotTarget(ctx context.Context, viewerUserID, botUserID int64, photo domain.Photo, kind domain.ProfilePhotoKind) *tg.PhotosPhoto {
 	out := &tg.PhotosPhoto{Photo: tgPhoto(photo), Users: []tg.UserClass{}}
-	r.invalidateRPCProjectionForUser(botUserID)
+	r.invalidateBotPresentation(ctx, botUserID)
 	if r.deps.Users == nil {
 		return out
 	}

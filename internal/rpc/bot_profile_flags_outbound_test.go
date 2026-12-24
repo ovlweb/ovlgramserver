@@ -20,13 +20,44 @@ import (
 	"telesrv/internal/store/memory"
 )
 
+// Exercise the upstream inline-geo flag tests using a locally created bot
+// and deterministic results without requiring a public geocoder.
+type testGeoResults struct{ id int64 }
+
+func (s testGeoResults) HandlesInlineBot(id int64) bool { return s.id == id }
+func (s testGeoResults) OnInlineQuery(_ context.Context, botID, userID int64, query, offset string) (domain.BotInlineResults, bool, error) {
+	return domain.BotInlineResults{BotUserID: botID, UserID: userID, Results: []domain.BotInlineResult{{ID: "node/1", Type: "article", Title: "Place", Message: "Place"}}}, true, nil
+}
+func testInlineProfileBot(t *testing.T, users *memory.UserStore, bots *botsapp.Service) domain.User {
+	t.Helper()
+	ctx := context.Background()
+	owner, err := users.Create(ctx, domain.User{Phone: "15550007409", FirstName: "Operator", AccessHash: 7409})
+	if err != nil {
+		t.Fatal(err)
+	}
+	geo, _, err := bots.CreateBot(ctx, owner.ID, "Geo", "test_geography_bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bots.SetInlinePlaceholder(ctx, geo.ID, "Search places"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bots.SetInlineGeo(ctx, geo.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bots.SetJoinGroups(ctx, geo.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	return geo
+}
+
 // requireGeoBotFlags fails unless users carries @geo with its full inline bot
 // profile flags. A stripped copy overwrites the client's cached user: DrKLO
 // then stops treating @geo as an inline bot (MentionsAdapter needs
 // bot_inline_placeholder) and iOS stops attaching geo_point.
-func requireGeoBotFlags(t *testing.T, label string, users []tg.UserClass) {
+func requireGeoBotFlags(t *testing.T, geo domain.User, label string, users []tg.UserClass) {
 	t.Helper()
-	u := requireInlineGeoBotFlags(t, label, users, domain.VenueBotUserID, "Search places")
+	u := requireInlineGeoBotFlags(t, label, users, geo.ID, "Search places")
 	if !u.BotNochats {
 		t.Fatalf("%s: @geo user lost bot_nochats", label)
 	}
@@ -103,8 +134,9 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	messageStore := memory.NewMessageStore(dialogs)
 	events := memory.NewUpdateEventStore()
 	messageStore.AttachUpdateEventStore(events)
-	bots := botsapp.NewService(users, botStore, messageStore, botsapp.WithVenueSearch(&venueRPCSearcher{}, nil, 0))
+	bots := botsapp.NewService(users, botStore, messageStore)
 	sessions := &perUserCaptureSessions{captureSessions: &captureSessions{}}
+	geo := testInlineProfileBot(t, users, bots)
 	owner, err := users.Create(ctx, domain.User{AccessHash: 7401, Phone: "15550007401", FirstName: "Owner"})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +149,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	r := New(Config{DC: 2, IP: "127.0.0.1", Port: 2398}, Deps{
 		Users:                   appusers.NewService(users),
 		Bots:                    bots,
-		ServiceBotInlineResults: bots,
+		ServiceBotInlineResults: testGeoResults{geo.ID},
 		Messages:                appmessages.NewService(messageStore, dialogs),
 		Dialogs:                 appdialogs.NewService(dialogs),
 		Contacts:                appcontacts.NewService(memory.NewContactStore(), users),
@@ -127,7 +159,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	ownerAuth, peerAuth := [8]byte{7, 4, 1}, [8]byte{7, 4, 2}
 
 	query := &tg.MessagesGetInlineBotResultsRequest{
-		Bot:  inputUser(domain.VenueBotUser()),
+		Bot:  inputUser(geo),
 		Peer: inputPeerUser(peer),
 	}
 	query.SetGeoPoint(&tg.InputGeoPoint{Lat: 50.4501, Long: 30.5234})
@@ -135,7 +167,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	if err := results.Decode(dispatchBotFlagsRPC(t, r, owner.ID, ownerAuth, 1, query)); err != nil {
 		t.Fatalf("decode messages.botResults: %v", err)
 	}
-	requireGeoBotFlags(t, "messages.getInlineBotResults", results.Users)
+	requireGeoBotFlags(t, geo, "messages.getInlineBotResults", results.Users)
 
 	sessions.clearMessages()
 	sent, err := tg.DecodeUpdates(dispatchBotFlagsRPC(t, r, owner.ID, ownerAuth, 1, &tg.MessagesSendInlineBotResultRequest{
@@ -145,7 +177,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 		t.Fatalf("decode sendInlineBotResult updates: %v", err)
 	}
 	if carrier, ok := sent.(outboundUsersCarrier); ok {
-		requireGeoBotFlags(t, "messages.sendInlineBotResult result", carrier.GetUsers())
+		requireGeoBotFlags(t, geo, "messages.sendInlineBotResult result", carrier.GetUsers())
 	} else {
 		t.Fatalf("sendInlineBotResult result = %T, want an updates envelope with users", sent)
 	}
@@ -154,7 +186,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	peerList, err := r.deps.Messages.GetHistory(WithUserID(ctx, peer.ID), peer.ID, domain.MessageFilter{
 		HasPeer: true, Peer: domain.Peer{Type: domain.PeerTypeUser, ID: owner.ID}, Limit: 10,
 	})
-	if err != nil || len(peerList.Messages) != 1 || peerList.Messages[0].ViaBotID != domain.VenueBotUserID {
+	if err != nil || len(peerList.Messages) != 1 || peerList.Messages[0].ViaBotID != geo.ID {
 		t.Fatalf("recipient history = %+v, %v; want one message via @geo", peerList.Messages, err)
 	}
 	received := peerList.Messages[0]
@@ -168,11 +200,11 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	if err != nil || len(built) != 1 || built[0] == nil {
 		t.Fatalf("BuildOutboxUpdates = %+v, %v", built, err)
 	}
-	requireGeoBotFlags(t, "outbox updateNewMessage to recipient", built[0].Users)
+	requireGeoBotFlags(t, geo, "outbox updateNewMessage to recipient", built[0].Users)
 
 	// Any other pushed envelope that carries a bare-projected @geo is decorated
 	// at the push sink.
-	r.pushUserUpdates(ctx, peer.ID, &tg.Updates{Users: []tg.UserClass{tgUser(domain.VenueBotUser())}})
+	r.pushUserUpdates(ctx, peer.ID, &tg.Updates{Users: []tg.UserClass{tgUser(geo)}})
 	pushes := sessions.pushesFor(peer.ID)
 	if len(pushes) == 0 {
 		t.Fatal("no live push captured for the recipient")
@@ -181,7 +213,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	if !ok {
 		t.Fatalf("pushed update = %T, want updates", pushes[len(pushes)-1])
 	}
-	requireGeoBotFlags(t, "pushUserUpdates sink", pushed.Users)
+	requireGeoBotFlags(t, geo, "pushUserUpdates sink", pushed.Users)
 
 	history, err := tg.DecodeMessagesMessages(dispatchBotFlagsRPC(t, r, peer.ID, peerAuth, 2, &tg.MessagesGetHistoryRequest{
 		Peer: inputPeerUser(owner), Limit: 20,
@@ -193,7 +225,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	if historyUsers == nil {
 		t.Fatalf("messages.getHistory = %T", history)
 	}
-	requireGeoBotFlags(t, "messages.getHistory", historyUsers.GetUsers())
+	requireGeoBotFlags(t, geo, "messages.getHistory", historyUsers.GetUsers())
 
 	diff, err := tg.DecodeUpdatesDifference(dispatchBotFlagsRPC(t, r, peer.ID, peerAuth, 2, &tg.UpdatesGetDifferenceRequest{Pts: 0, Date: 1}))
 	if err != nil {
@@ -203,7 +235,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	if diffUsers == nil {
 		t.Fatalf("updates.getDifference = %T", diff)
 	}
-	requireGeoBotFlags(t, "updates.getDifference", diffUsers.GetUsers())
+	requireGeoBotFlags(t, geo, "updates.getDifference", diffUsers.GetUsers())
 
 	dialogsRes, err := tg.DecodeMessagesDialogs(dispatchBotFlagsRPC(t, r, peer.ID, peerAuth, 2, &tg.MessagesGetDialogsRequest{
 		OffsetPeer: &tg.InputPeerEmpty{}, Limit: 20,
@@ -215,7 +247,7 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	if dialogUsers == nil {
 		t.Fatalf("messages.getDialogs = %T", dialogsRes)
 	}
-	requireGeoBotFlags(t, "messages.getDialogs", dialogUsers.GetUsers())
+	requireGeoBotFlags(t, geo, "messages.getDialogs", dialogUsers.GetUsers())
 
 	// contacts.search: the system @geo row is not in the memory user store, so
 	// use an operator-created inline-geo bot found by username.
@@ -235,12 +267,12 @@ func TestGeoBotProfileFlagsSurviveEveryOutboundPath(t *testing.T) {
 	}
 	requireInlineGeoBotFlags(t, "contacts.search", found.Users, searchBot.ID, "Find nearby")
 
-	usersVec := dispatchBotFlagsRPC(t, r, peer.ID, peerAuth, 2, &tg.UsersGetUsersRequest{ID: []tg.InputUserClass{inputUser(domain.VenueBotUser())}})
+	usersVec := dispatchBotFlagsRPC(t, r, peer.ID, peerAuth, 2, &tg.UsersGetUsersRequest{ID: []tg.InputUserClass{inputUser(geo)}})
 	var vec tg.UserClassVector
 	if err := vec.Decode(usersVec); err != nil {
 		t.Fatalf("decode users.getUsers: %v", err)
 	}
-	requireGeoBotFlags(t, "users.getUsers", vec.Elems)
+	requireGeoBotFlags(t, geo, "users.getUsers", vec.Elems)
 }
 
 // TestBotProfileFlagsOutboundShapes covers the result shapes the response
@@ -251,7 +283,8 @@ func TestBotProfileFlagsOutboundShapes(t *testing.T) {
 	bots := &countingBatchBotsService{Service: botsapp.NewService(users, memory.NewBotStore(users), memory.NewMessageStore(memory.NewDialogStore()))}
 	r := New(Config{}, Deps{Users: appusers.NewService(users), Bots: bots}, zaptest.NewLogger(t), clock.System)
 	ctx := context.Background()
-	stripped := func() *tg.User { return tgUser(domain.VenueBotUser()) }
+	geo := testInlineProfileBot(t, users, bots.Service)
+	stripped := func() *tg.User { return tgUser(geo) }
 	human := func() *tg.User { return &tg.User{ID: 42, FirstName: "Human"} }
 
 	cases := []struct {
@@ -278,7 +311,7 @@ func TestBotProfileFlagsOutboundShapes(t *testing.T) {
 		if bots.batchCalls-before != 1 || bots.singleCalls != 0 {
 			t.Fatalf("%s: BotInfos calls = %d, BotInfo calls = %d, want 1 batch and no per-user reads", tc.name, bots.batchCalls-before, bots.singleCalls)
 		}
-		requireGeoBotFlags(t, tc.name, tc.users(tc.value))
+		requireGeoBotFlags(t, geo, tc.name, tc.users(tc.value))
 	}
 
 	before := bots.batchCalls
@@ -294,17 +327,34 @@ func TestBotProfileFlagsOutboundShapes(t *testing.T) {
 	if bots.batchCalls-before != 1 {
 		t.Fatalf("outbox batch made %d profile reads, want 1", bots.batchCalls-before)
 	}
-	requireGeoBotFlags(t, "outbox batch a", a.Users)
-	requireGeoBotFlags(t, "outbox batch b", b.Users)
+	requireGeoBotFlags(t, geo, "outbox batch a", a.Users)
+	requireGeoBotFlags(t, geo, "outbox batch b", b.Users)
 
 	// An already-flagged object is not rewritten.
 	flagged := stripped()
 	r.applyBotProfileFlagsToOutbound(ctx, flagged)
-	profile, _, _ := bots.Service.BotInfo(ctx, domain.VenueBotUserID)
+	profile, _, _ := bots.Service.BotInfo(ctx, geo.ID)
 	if botProfileFlagsMissing(flagged, profile) {
 		t.Fatal("flags still missing after one pass")
 	}
 	if !botProfileFlagsMissing(stripped(), profile) {
 		t.Fatal("stripped @geo user reported as already flagged")
+	}
+}
+
+func TestAttachMenuProfileReconciliation(t *testing.T) {
+	for _, tc := range []struct {
+		id         int64
+		flag, want bool
+	}{
+		{domain.BotFatherUserID, true, true},
+		{domain.FragmentWalletBotUserID, false, false},
+		{9321234, false, true},
+		{9321234, true, false},
+	} {
+		u := &tg.User{ID: tc.id, BotAttachMenu: tc.flag}
+		if got := botProfileFlagsMissing(u, domain.BotProfile{BotUserID: tc.id, HasAttachMenu: true}); got != tc.want {
+			t.Errorf("bot %d attached %t needs update = %t, want %t", tc.id, tc.flag, got, tc.want)
+		}
 	}
 }

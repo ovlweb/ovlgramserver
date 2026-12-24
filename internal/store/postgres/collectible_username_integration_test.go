@@ -338,6 +338,27 @@ func TestCollectibleUsernameMintWithOwnerAndReplay(t *testing.T) {
 	}
 }
 
+func TestCollectibleUsernameAliasesResolveToWalletBot(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	store := NewCollectibleUsernameStore(pool)
+	users := NewUserStore(pool)
+	bot := domain.Peer{Type: domain.PeerTypeUser, ID: domain.FragmentWalletBotUserID}
+	suffix := randomSuffix(t)
+	for _, name := range []string{"walletone" + suffix, "wallettwo" + suffix} {
+		cleanupCollectible(t, pool, name)
+		req := mintRequest(name, bot, "alias:"+name)
+		req.Amount, req.URL = 0, ""
+		if _, created, err := store.MintCollectibleUsername(ctx, req); err != nil || !created {
+			t.Fatalf("mint %s: created=%v err=%v", name, created, err)
+		}
+		got, found, err := users.ByUsername(ctx, name)
+		if err != nil || !found || got.ID != bot.ID || !got.Bot || got.Username != "fragmentwalletbot" {
+			t.Fatalf("resolve %s: got %+v found=%v err=%v", name, got, found, err)
+		}
+	}
+}
+
 // TestCollectibleUsernameMintRejectsOccupiedEditableName proves the collectible
 // registry and the editable slot share one occupancy namespace.
 func TestCollectibleUsernameMintRejectsOccupiedEditableName(t *testing.T) {

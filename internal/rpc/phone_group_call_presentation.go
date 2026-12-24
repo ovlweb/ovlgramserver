@@ -32,6 +32,9 @@ func (r *Router) onPhoneJoinGroupCallPresentation(ctx context.Context, req *tg.P
 	if !scope.call.Active() {
 		return nil, groupCallAlreadyDiscardedErr()
 	}
+	if scope.call.LiveStory() && !scope.canManage() {
+		return nil, groupCallForbiddenErr()
+	}
 	// 前置：必须已通过主 join 在会（客户端也只在主 join ack 后才发本 RPC）。
 	self, found, err := r.deps.GroupCalls.Participant(ctx, scope.call.ID, scope.userID)
 	if err != nil {

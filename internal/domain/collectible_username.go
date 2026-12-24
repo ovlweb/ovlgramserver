@@ -554,6 +554,8 @@ func (r MintCollectibleUsernameRequest) Validate() error {
 // TransferCollectibleUsernameRequest moves an asset between peers, or out of the
 // vault when the asset is unowned.
 type TransferCollectibleUsernameRequest struct {
+	// From requires the current holder to match when a user requests the transfer.
+	From       Peer
 	Username   string
 	To         Peer
 	Actor      string
@@ -571,7 +573,7 @@ func (r TransferCollectibleUsernameRequest) Validate() error {
 	if !ValidCollectibleUsername(r.Username) {
 		return ErrUsernameInvalid
 	}
-	if !validCollectibleOwner(r.To) {
+	if !validCollectibleOwner(r.To) || (r.From != (Peer{}) && !validCollectibleOwner(r.From)) {
 		return ErrCollectibleUsernameStateInvalid
 	}
 	if len(r.Reason) > MaxCollectibleUsernameReasonLength {

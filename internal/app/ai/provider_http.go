@@ -373,7 +373,7 @@ func (p *HTTPProvider) composeGemini(ctx context.Context, req ProviderRequest) (
 		}},
 		"generationConfig": generationConfig,
 	}
-	raw, err := p.postJSON(ctx, p.geminiEndpoint(), nil, body)
+	raw, err := p.postJSON(ctx, p.geminiEndpoint(), map[string]string{"x-goog-api-key": p.cfg.APIKey}, body)
 	if err != nil {
 		return "", err
 	}
@@ -495,15 +495,11 @@ func (p *HTTPProvider) geminiEndpoint() string {
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com/v1beta"
 	}
-	endpoint := base + "/models/" + url.PathEscape(p.cfg.Model) + ":generateContent"
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return endpoint
+	base = strings.TrimSuffix(base, "/models")
+	if base == "https://generativelanguage.googleapis.com" {
+		base += "/v1beta"
 	}
-	q := u.Query()
-	q.Set("key", p.cfg.APIKey)
-	u.RawQuery = q.Encode()
-	return u.String()
+	return base + "/models/" + url.PathEscape(strings.TrimPrefix(p.cfg.Model, "models/")) + ":generateContent"
 }
 
 func (p *HTTPProvider) anthropicEndpoint() string {
@@ -539,7 +535,7 @@ func defaultModel(kind ProviderKind) string {
 	case ProviderKindOpenAIResponses, ProviderKindOpenAIChat:
 		return "gpt-4.1-mini"
 	case ProviderKindGemini:
-		return "gemini-2.5-flash"
+		return "gemini-flash-lite-latest"
 	case ProviderKindAnthropic:
 		return "claude-3-5-haiku-latest"
 	default:

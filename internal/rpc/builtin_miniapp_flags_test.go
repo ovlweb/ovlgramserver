@@ -11,10 +11,12 @@ import (
 // The built-in @BotFather/@PremiumBot mini apps must not carry bot_attach_menu:
 // clients show the third-party mini app Terms of Use for attach-menu bots.
 func TestApplyBotProfileFlagsHidesAttachMenuForBuiltinMiniApps(t *testing.T) {
-	for _, id := range []int64{domain.BotFatherUserID, domain.PremiumBotUserID} {
-		u := &tg.User{}
+	for _, id := range []int64{domain.BotFatherUserID, domain.PremiumBotUserID, domain.StickersBotUserID, domain.PersonaliseBotUserID, domain.FragmentWalletBotUserID} {
+		u := &tg.User{ID: id}
+		u.SetBotAttachMenu(true)
+		u.SetAttachMenuEnabled(true)
 		applyBotProfileFlags(u, domain.BotProfile{BotUserID: id, HasAttachMenu: true, HasMainApp: true})
-		if u.BotAttachMenu {
+		if u.BotAttachMenu || u.AttachMenuEnabled {
 			t.Fatalf("bot %d: bot_attach_menu set for a built-in mini app bot", id)
 		}
 		if !u.BotHasMainApp {

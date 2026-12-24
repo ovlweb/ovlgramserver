@@ -3,13 +3,14 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 )
 
 const (
-	// DefaultPremiumBoostSlotID is the single base boost slot every active premium
-	// user owns in the current small-scale implementation.
+	// DefaultPremiumBoostSlotID is the first slot granted to active Premium users.
 	DefaultPremiumBoostSlotID = 1
+	PremiumBoostBaseSlotCount = 5
 	// MaxPremiumBoostSlotsPerApply bounds premium.applyBoost slots before storage.
 	MaxPremiumBoostSlotsPerApply = 16
 	// MaxPremiumBoostsListLimit bounds premium.getBoostsList pages.
@@ -73,6 +74,34 @@ func (s PremiumBoostSlot) Weight(now int) int {
 		return 1
 	}
 	return s.Multiplier
+}
+
+func IsBasePremiumBoostSlot(slot int) bool {
+	return slot >= DefaultPremiumBoostSlotID && slot < DefaultPremiumBoostSlotID+PremiumBoostBaseSlotCount
+}
+
+// PremiumBoostExpiry fits the signed 32-bit date used by the storage and TL types.
+func PremiumBoostExpiry(premiumUntil int) int {
+	return min(premiumUntil, math.MaxInt32)
+}
+
+// WithBasePremiumBoostSlots fills in free slots while retaining existing assignments.
+func WithBasePremiumBoostSlots(slots []PremiumBoostSlot, userID int64, premiumUntil int) []PremiumBoostSlot {
+	var assigned [PremiumBoostBaseSlotCount]bool
+	for i := range slots {
+		slot := &slots[i]
+		if IsBasePremiumBoostSlot(slot.Slot) {
+			assigned[slot.Slot-DefaultPremiumBoostSlotID] = true
+			slot.Expires = max(slot.Expires, PremiumBoostExpiry(premiumUntil))
+		}
+	}
+	for i, found := range assigned {
+		if !found {
+			slots = append(slots, PremiumBoostSlot{UserID: userID, Slot: DefaultPremiumBoostSlotID + i, Multiplier: 1})
+		}
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i].Slot < slots[j].Slot })
+	return slots
 }
 
 // PremiumBoostStatus is the domain projection behind premium.boostsStatus.
@@ -193,7 +222,14 @@ func linearPremiumBoostThresholds(maxLevel int) []int {
 
 // PremiumBoostStatusForCount returns the bounded default level projection.
 func PremiumBoostStatusForCount(peer Peer, boosts int, my []PremiumBoostSlot) PremiumBoostStatus {
-	return PremiumBoostStatusForPolicy(peer, boosts, my, defaultPremiumBoostLevelPolicy)
+	status := PremiumBoostStatusForPolicy(peer, boosts, my, defaultPremiumBoostLevelPolicy)
+	if boosts > 0 {
+		status.Level = MaxDefaultPremiumBoostLevel
+		status.CurrentLevelBoosts = 1
+		status.NextLevelBoosts = 0
+		status.HasNextLevelBoosts = false
+	}
+	return status
 }
 
 // PremiumBoostStatusForPolicy returns a status projection from an explicit level policy.
@@ -216,9 +252,10 @@ func PremiumBoostStatusForPolicy(peer Peer, boosts int, my []PremiumBoostSlot, p
 // ApplyPremiumBoostSlot applies one user-owned slot to a peer and enforces shared
 // lifecycle rules for all store implementations.
 func ApplyPremiumBoostSlot(slot PremiumBoostSlot, userID int64, slotID int, peer Peer, now, premiumUntil, cooldownSeconds int) (PremiumBoostSlot, bool, error) {
-	if userID == 0 || slotID <= 0 || peer.Type != PeerTypeChannel || peer.ID == 0 || now < 0 {
+	if userID == 0 || slotID <= 0 || peer.Type != PeerTypeChannel || peer.ID <= 0 || now < 0 {
 		return PremiumBoostSlot{}, false, ErrChannelInvalid
 	}
+	premiumUntil = PremiumBoostExpiry(premiumUntil)
 	if premiumUntil <= now {
 		return PremiumBoostSlot{}, false, ErrPremiumRequired
 	}

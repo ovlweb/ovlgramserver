@@ -351,6 +351,17 @@ func (s *server) handleUpdateServerEnvAPI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	details := map[string]any{"keys_changed": len(body.Values)}
+	preview, saved := "would update .env -- takes effect on the next restart", ".env updated -- restart the server for changes to take effect"
+	if _, ok := body.Values["TELESRV_SERVERLESS_ENABLED"]; ok && len(body.Values) == 1 {
+		preview, saved = "Update bot hosting", "Hosting setting saved. Applies within one second."
+	}
+	if raw, ok := body.Values["TELESRV_AD_CAMPAIGNS"]; ok && len(body.Values) == 1 {
+		if _, err := domain.ParseAdCampaigns(raw); err != nil {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		preview, saved = "Apply campaigns on the next ad request", "Campaigns saved. Changes apply on the next ad request."
+	}
 	if meta.DryRun {
 		// The dry run runs the save-time validation too, so a bad value is
 		// refused before the operator is asked to confirm.
@@ -361,11 +372,11 @@ func (s *server) handleUpdateServerEnvAPI(w http.ResponseWriter, r *http.Request
 			writeJSON(w, http.StatusOK, serverCommandResult(meta, "server.update_env", errors.New(check.Error), "", details))
 			return
 		}
-		writeJSON(w, http.StatusOK, serverCommandResult(meta, "server.update_env", nil, "would update .env -- takes effect on the next restart", details))
+		writeJSON(w, http.StatusOK, serverCommandResult(meta, "server.update_env", nil, preview, details))
 		return
 	}
 	err := s.serverCtl.WriteEnvValues(body.Values)
-	message := ".env updated -- restart the server for changes to take effect"
+	message := saved
 	if err != nil {
 		message = ""
 		if key := config.IssueKey(err.Error()); key != "" {

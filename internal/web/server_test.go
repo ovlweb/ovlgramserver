@@ -812,3 +812,50 @@ func (f *fakePhotos) GetFile(_ context.Context, req domain.FileDownloadRequest) 
 	chunk, ok := f.files[req.LocationKey]
 	return chunk, ok, nil
 }
+
+func TestFragmentWalletRoutesDoNotConflictWithProfileRoutes(t *testing.T) {
+	handler, err := NewHandler(Config{
+		PublicBaseURL: "https://example.test",
+		StickerSets:   fakeResolver{},
+		FragmentWallet: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(r.URL.Path))
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []struct{ method, path, inner string }{
+		{"GET", "/fragment-wallet/", "/"},
+		{"GET", "/fragment-wallet/locale?lang=uk-UA", "/locale"},
+		{"GET", "/fragment-wallet/wallet.js", "/wallet.js"},
+		{"POST", "/fragment-wallet/api/wallet", "/api/wallet"},
+	} {
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, httptest.NewRequest(route.method, route.path, nil))
+		if out.Code != http.StatusOK || out.Body.String() != route.inner {
+			t.Errorf("%s %s: got %d, %q", route.method, route.path, out.Code, out.Body.String())
+		}
+	}
+}
+
+type studioFixture struct{}
+
+func (studioFixture) PublicPage(context.Context, string) (int64, *domain.PersonalPage) {
+	return 1001, &domain.PersonalPage{Theme: "mint", Bio: "<test>", Links: []domain.PageLink{{Label: "Site", URL: "https://example.test/profile"}}, Ad: domain.PageLink{Label: "Shop", URL: "https://example.test/store"}}
+}
+func TestPersonalisedLanding(t *testing.T) {
+	h, err := NewHandler(Config{Users: fakeUsers{"studio": {ID: 1001, FirstName: "Studio", Username: "studio"}}, StickerSets: fakeResolver{}, Pages: studioFixture{}, PublicBaseURL: "https://links.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/studio", "/nft/username/studio"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		body := w.Body.String()
+		for _, value := range []string{"#074644", "&lt;test&gt;", "https://example.test/profile", "https://example.test/store", "owpg://links.example.test/studio", "Send Message"} {
+			if w.Code != 200 || !strings.Contains(body, value) || strings.Contains(body, "ZgotmplZ") {
+				t.Fatalf("%s missing %s status %d", path, value, w.Code)
+			}
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"telesrv/internal/geoip"
 	"telesrv/internal/sfu"
 	"telesrv/internal/store"
+	"telesrv/internal/testwallet"
 	"telesrv/internal/turnsrv"
 	"telesrv/internal/updatecdn"
 )
@@ -415,7 +416,7 @@ type ServiceBotCallbacks interface {
 }
 
 // ServiceBotInlineResults answers messages.getInlineBotResults for built-in
-// bots that run inside this process (@gif, @geo); app/bots implements it.
+// bots that run inside this process (@gif); app/bots implements it.
 //
 // Same rationale as ServiceBotCallbacks above: an internal bot has no MTProto
 // session to receive updateBotInlineQuery and no Bot API consumer to drain the
@@ -434,9 +435,7 @@ type ServiceBotCallbacks interface {
 // for.
 type ServiceBotInlineResults interface {
 	HandlesInlineBot(botUserID int64) bool
-	// geo is the location the client attached to the query (nil when none):
-	// the @geo venue search lists places around it.
-	OnInlineQuery(ctx context.Context, botUserID, userID int64, query, offset string, geo *domain.MessageGeoPoint) (domain.BotInlineResults, bool, error)
+	OnInlineQuery(ctx context.Context, botUserID, userID int64, query, offset string) (domain.BotInlineResults, bool, error)
 }
 
 // UserIdentityService 是 UsersService 的资料扩展能力，用于 username/phone 解析。
@@ -1155,14 +1154,6 @@ type PremiumPromoService interface {
 	PremiumPromo(ctx context.Context) (domain.PremiumPromoCatalog, bool, error)
 }
 
-// CloudFilesService exposes the posts of the cloud files channel
-// (domain.CloudFilesChannelID, @tdhbcfiles) Telegram Desktop downloads its
-// emoji sets and spellchecker dictionaries from. File bytes remain served by
-// upload.getFile through the ordinary Files service.
-type CloudFilesService interface {
-	CloudFilesPosts(ctx context.Context) ([]domain.CloudFilesPost, bool)
-}
-
 // UsernameRegistryService is the collectible (Fragment-style) username registry
 // boundary. It owns the full per-peer username list -- the editable slot the
 // client owns through account/channels.updateUsername plus every collectible
@@ -1226,6 +1217,11 @@ type BotVerificationService interface {
 
 // Deps 按业务域注入服务接口。各域的 handler 注册见对应文件（auth.go / users.go / updates.go）。
 type Deps struct {
+	Promotions PromotionDismissals
+	Rose       RoseWarnings
+	TestWallet interface {
+		Balance(context.Context, int64) (testwallet.Wallet, error)
+	}
 	Auth                AuthService
 	AuthDeliveryReports AuthDeliveryReportService
 	ClientTelemetry     ClientTelemetryService
@@ -1275,7 +1271,6 @@ type Deps struct {
 	Communities                  CommunitiesService
 	Files                        FilesService
 	PremiumPromo                 PremiumPromoService
-	CloudFiles                   CloudFilesService
 	Bots                         BotsService
 	ServiceBotCallbacks          ServiceBotCallbacks
 	ServiceBotInlineResults      ServiceBotInlineResults

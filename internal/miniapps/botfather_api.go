@@ -1,7 +1,10 @@
 package miniapps
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,7 +30,17 @@ import (
 // Every bots/{id} route first checks OwnsBot for the authenticated user, the
 // same check the chat flow makes before it touches a bot.
 
+func (h *Handler) avatar(ctx context.Context, id int64) string {
+	if h.cfg.Avatar != nil {
+		return h.cfg.Avatar(ctx, id)
+	}
+	return ""
+}
+
+var deploymentUpload = make(chan struct{}, 1)
+
 type apiBot struct {
+	Photo    string `json:"photo,omitempty"`
 	ID       int64  `json:"id,string"`
 	Name     string `json:"name"`
 	Username string `json:"username"`
@@ -50,7 +63,18 @@ type apiMainApp struct {
 	Active bool   `json:"active"`
 }
 
+type hostedService interface {
+	HostedStatus(context.Context, int64, int64) domain.HostedBotStatus
+	ConfigureHosted(context.Context, int64, int64, string) string
+}
+type botNamesService interface {
+	BotNames(context.Context, int64, int64) []string
+	BuyBotName(context.Context, int64, int64, string) string
+	OrderBotNames(context.Context, int64, int64, []string) bool
+}
 type apiBotDetails struct {
+	Names  []string               `json:"names,omitempty"`
+	Hosted domain.HostedBotStatus `json:"hosted"`
 	apiBot
 	About             string        `json:"about"`
 	Description       string        `json:"description"`
@@ -134,7 +158,7 @@ func (h *Handler) listBots(w http.ResponseWriter, r *http.Request, user domain.U
 	}
 	out := make([]apiBot, 0, len(bots))
 	for _, b := range bots {
-		out = append(out, apiBot{ID: b.ID, Name: b.FirstName, Username: b.Username})
+		out = append(out, apiBot{Photo: h.avatar(r.Context(), b.ID), ID: b.ID, Name: b.FirstName, Username: b.Username})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"bots": out, "limits": botLimits()})
 }
@@ -212,6 +236,111 @@ func (h *Handler) serveBot(w http.ResponseWriter, r *http.Request, user domain.U
 		return
 	}
 	switch action {
+	case "avatar":
+		if h.cfg.SetAvatar == nil || domain.IsSystemUserID(botID) {
+			writeError(w, 403, "NOT_ALLOWED", "Choose a personal bot.")
+			return
+		}
+		if !h.allowWrite(w, user.ID) {
+			return
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 5<<20))
+		if err != nil || len(data) == 0 || h.cfg.SetAvatar(ctx, botID, data) != nil {
+			writeError(w, 400, "PHOTO_INVALID", "Choose a valid image up to 5 MiB.")
+			return
+		}
+		if h.cfg.AvatarChanged != nil {
+			h.cfg.AvatarChanged(ctx, user.ID, botID)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "photo": h.avatar(ctx, botID)})
+	case "package", "check-package", "request-hosting":
+		svc, ok := h.cfg.BotFather.(interface {
+			UploadHosted(context.Context, int64, int64, []byte, bool) (string, error)
+			RequestHosted(context.Context, int64) string
+		})
+		if !ok {
+			writeError(w, 404, "UNAVAILABLE", "Hosting unavailable.")
+			return
+		}
+		if !h.allowWrite(w, user.ID) {
+			return
+		}
+		if action == "request-hosting" {
+			writeJSON(w, 200, map[string]string{"message": svc.RequestHosted(ctx, user.ID)})
+			return
+		}
+		hs, ok := h.cfg.BotFather.(hostedService)
+		if !ok {
+			writeError(w, 403, "DENIED", "Hosting unavailable.")
+			return
+		}
+		status := hs.HostedStatus(ctx, user.ID, botID)
+		if !status.Available {
+			writeError(w, 403, "DENIED", "Hosting access required.")
+			return
+		}
+		maxBytes := int64(3500)
+		zipMode := r.URL.Query().Get("mode") == "deployment"
+		if zipMode {
+			select {
+			case deploymentUpload <- struct{}{}:
+				defer func() { <-deploymentUpload }()
+			default:
+				writeError(w, 429, "BUSY", "Another package is being checked. Try again shortly.")
+				return
+			}
+			maxBytes = int64(min(status.Quota, 64)) << 20
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
+		if err != nil {
+			writeError(w, 413, "LIMIT", "File exceeds the upload limit for this hosting mode.")
+			return
+		}
+		if zipMode != bytes.HasPrefix(data, []byte("PK")) {
+			writeError(w, 400, "FORMAT", "Use JSON for commands and ZIP for deployments.")
+			return
+		}
+		msg, err := svc.UploadHosted(ctx, user.ID, botID, data, action == "check-package")
+		if err != nil {
+			writeError(w, 400, "INVALID", "Could not deploy. "+err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]string{"message": msg})
+	case "names":
+		svc, ok := h.cfg.BotFather.(botNamesService)
+		if !ok {
+			writeError(w, 404, "UNAVAILABLE", "Unavailable.")
+			return
+		}
+		var req struct {
+			Name  string
+			Order []string
+		}
+		if !decodeBody(w, r, &req) || !h.allowWrite(w, user.ID) {
+			return
+		}
+		message := "Order saved."
+		if req.Name != "" {
+			message = svc.BuyBotName(ctx, user.ID, botID, req.Name)
+		} else if !svc.OrderBotNames(ctx, user.ID, botID, req.Order) {
+			writeError(w, 400, "ORDER_INVALID", "Refresh and check the order.")
+			return
+		}
+		writeJSON(w, 200, map[string]string{"message": message})
+	case "hosted":
+		svc, ok := h.cfg.BotFather.(hostedService)
+		if !ok {
+			writeError(w, http.StatusNotFound, "HOSTING_OFF", "Serverless unavailable.")
+			return
+		}
+		var req struct {
+			Code string `json:"code"`
+		}
+		if !decodeBody(w, r, &req) || !h.allowWrite(w, user.ID) {
+			return
+		}
+		result := svc.ConfigureHosted(ctx, user.ID, botID, strings.TrimSpace(req.Code))
+		writeJSON(w, http.StatusOK, map[string]any{"message": result, "hosted": svc.HostedStatus(ctx, user.ID, botID)})
 	case "revoke":
 		if h.allowWrite(w, user.ID) {
 			h.revokeToken(w, r, user, botID)
@@ -264,7 +393,7 @@ func (h *Handler) botDetails(w http.ResponseWriter, r *http.Request, user domain
 		return
 	}
 	out := apiBotDetails{
-		apiBot:            apiBot{ID: bot.ID, Name: name, Username: bot.Username},
+		apiBot:            apiBot{Photo: h.avatar(ctx, bot.ID), ID: bot.ID, Name: name, Username: bot.Username},
 		About:             about,
 		Description:       description,
 		Token:             token,
@@ -275,6 +404,12 @@ func (h *Handler) botDetails(w http.ResponseWriter, r *http.Request, user domain
 		JoinGroups:        !profile.Nochats,
 		Privacy:           !profile.ChatHistory,
 		MenuButton:        menuButtonOut(profile.MenuButton),
+	}
+	if svc, ok := h.cfg.BotFather.(hostedService); ok {
+		out.Hosted = svc.HostedStatus(ctx, user.ID, botID)
+	}
+	if names, ok := h.cfg.BotFather.(botNamesService); ok {
+		out.Names = names.BotNames(ctx, user.ID, botID)
 	}
 	if h.cfg.PublicBaseURL != "" && bot.Username != "" {
 		out.Link = h.cfg.PublicBaseURL + "/" + bot.Username

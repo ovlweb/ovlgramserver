@@ -344,6 +344,14 @@ func applyUsernamesFromRegistry(users []tg.UserClass, chats []tg.ChatClass, byPe
 		}
 		list, ok := byPeer[domain.Peer{Type: domain.PeerTypeUser, ID: u.ID}]
 		if !ok || !hasCollectibleUsername(list) {
+			if u.Bot && !u.Min && u.Username == "" && len(u.Usernames) == 0 {
+				for _, name := range list {
+					if name.Active && name.Editable {
+						u.SetUsername(domain.NormalizeUsername(name.Username))
+						break
+					}
+				}
+			}
 			continue
 		}
 		if vector := tgUsernamesFromRegistry(list, u.Username); len(vector) > 0 {

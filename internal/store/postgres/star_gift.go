@@ -25,7 +25,7 @@ func NewStarGiftStore(db sqlcgen.DBTX) *StarGiftStore {
 const starGiftCatalogSelect = `
 SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
        r.limited, r.sold_out, r.birthday, r.require_premium, r.support_only,
-       r.limited_per_user, r.peer_color_available, r.auction,
+       r.limited_per_user, (r.peer_color_available OR cr.id IS NOT NULL), r.auction,
        c.availability_remains, r.availability_total, c.availability_resale,
        c.first_sale_date, c.last_sale_date, c.resell_min_stars,
        COALESCE(r.released_by_peer_type, ''), COALESCE(r.released_by_peer_id, 0),
@@ -128,7 +128,7 @@ func (s *StarGiftStore) CatalogRevision(ctx context.Context, revisionID int64) (
 	gift, err := scanCatalogGift(s.db.QueryRow(ctx, `
 SELECT r.gift_id, r.id, r.stars, r.convert_stars, r.title,
        r.limited, r.sold_out, r.birthday, r.require_premium, r.support_only,
-       r.limited_per_user, r.peer_color_available, r.auction,
+       r.limited_per_user, (r.peer_color_available OR cr.id IS NOT NULL), r.auction,
        c.availability_remains, r.availability_total, c.availability_resale,
        c.first_sale_date, c.last_sale_date, c.resell_min_stars,
        COALESCE(r.released_by_peer_type, ''), COALESCE(r.released_by_peer_id, 0),
@@ -446,7 +446,7 @@ func catalogEntryByID(ctx context.Context, db sqlcgen.DBTX, giftID int64) (domai
 	row := db.QueryRow(ctx, `
 SELECT c.gift_id, r.id, r.stars, r.convert_stars, r.title,
        r.limited, r.sold_out, r.birthday, r.require_premium, r.support_only,
-       r.limited_per_user, r.peer_color_available, r.auction,
+       r.limited_per_user, (r.peer_color_available OR cr.id IS NOT NULL), r.auction,
        c.availability_remains, r.availability_total, c.availability_resale,
        c.first_sale_date, c.last_sale_date, c.resell_min_stars,
        COALESCE(r.released_by_peer_type, ''), COALESCE(r.released_by_peer_id, 0),

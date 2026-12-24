@@ -93,8 +93,13 @@ func (l *Library) validateAssets(manifest Manifest, assets AssetResolver) error 
 	if l.prep == nil {
 		return nil
 	}
+	seen := make(map[string]bool)
 	for _, path := range AssetPaths(manifest) {
-		if _, err := l.animation(manifest, assets, path); err != nil {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		if _, err := l.animation(assets, path); err != nil {
 			return err
 		}
 	}
@@ -138,19 +143,19 @@ func (l *Library) Animation(ctx context.Context, packID, slug string) ([]byte, b
 	if !ok {
 		return nil, false, nil
 	}
-	data, err := l.animation(manifest, assets, path)
+	data, err := l.animation(assets, path)
 	if err != nil {
 		return nil, false, err
 	}
 	return data, true, nil
 }
 
-func (l *Library) animation(manifest Manifest, assets AssetResolver, path string) ([]byte, error) {
+func (l *Library) animation(assets AssetResolver, path string) ([]byte, error) {
 	raw, err := assets.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	prepared, err := l.prep.PrepareAnimation(path, raw)
+	prepared, err := preparePackAnimation(l.prep, path, raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

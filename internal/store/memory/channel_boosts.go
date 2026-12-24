@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strconv"
 	"telesrv/internal/domain"
@@ -80,8 +81,9 @@ func (s *ChannelStore) ApplyPremiumBoost(_ context.Context, userID, channelID in
 		return domain.PremiumMyBoosts{}, err
 	}
 	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
+	pending := make(map[boostSlotKey]domain.PremiumBoostSlot, len(slots))
 	for _, slotID := range slots {
-		if slotID != domain.DefaultPremiumBoostSlotID {
+		if !domain.IsBasePremiumBoostSlot(slotID) {
 			return domain.PremiumMyBoosts{}, domain.ErrChannelInvalid
 		}
 		key := boostSlotKey{userID: userID, slot: slotID}
@@ -94,12 +96,21 @@ func (s *ChannelStore) ApplyPremiumBoost(_ context.Context, userID, channelID in
 			premiumUntil,
 			domain.DefaultPremiumBoostReassignCooldownSeconds,
 		)
+		if errors.Is(err, domain.ErrBoostNotModified) {
+			continue
+		}
 		if err != nil {
 			return domain.PremiumMyBoosts{}, err
 		}
 		if !changed {
 			continue
 		}
+		pending[key] = slot
+	}
+	if len(pending) == 0 {
+		return domain.PremiumMyBoosts{}, domain.ErrBoostNotModified
+	}
+	for key, slot := range pending {
 		s.boostSlots[key] = slot
 	}
 	return s.premiumMyBoostsLocked(userID, now, premiumUntil), nil
@@ -158,27 +169,13 @@ func (s *ChannelStore) premiumMyBoostsLocked(userID int64, now, premiumUntil int
 	if premiumUntil <= now {
 		return out
 	}
-	foundBase := false
 	for _, slot := range s.boostSlots {
 		if slot.UserID != userID || !slot.Active(now) {
 			continue
 		}
-		if slot.Slot == domain.DefaultPremiumBoostSlotID {
-			foundBase = true
-			if slot.Expires < premiumUntil {
-				slot.Expires = premiumUntil
-			}
-		}
 		out.Slots = append(out.Slots, clonePremiumBoostSlot(slot))
 	}
-	if !foundBase {
-		out.Slots = append(out.Slots, domain.PremiumBoostSlot{
-			UserID:     userID,
-			Slot:       domain.DefaultPremiumBoostSlotID,
-			Multiplier: 1,
-		})
-	}
-	sortPremiumBoostSlots(out.Slots)
+	out.Slots = domain.WithBasePremiumBoostSlots(out.Slots, userID, premiumUntil)
 	channelIDs := make(map[int64]struct{})
 	for _, slot := range out.Slots {
 		if slot.Peer.Type == domain.PeerTypeChannel && slot.Peer.ID != 0 {
@@ -187,6 +184,8 @@ func (s *ChannelStore) premiumMyBoostsLocked(userID int64, now, premiumUntil int
 	}
 	for channelID := range channelIDs {
 		if channel, ok := s.channels[channelID]; ok && !channel.Deleted {
+			// channelIDs only contains peers with an active slot.
+			channel.Boosted = true
 			out.Channels = append(out.Channels, cloneChannel(channel))
 		}
 	}

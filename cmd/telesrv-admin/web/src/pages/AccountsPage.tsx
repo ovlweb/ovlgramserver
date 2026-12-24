@@ -121,19 +121,6 @@ export function AccountsPage({ navigate }: { navigate: Navigate }) {
   const rows = data?.rows ?? [];
   const pageStart = history.length * limit;
 
-  // Every account has a phone (an email-signup account's is a +888 placeholder,
-  // an old phone sign-up's is the number it registered with) and most have an
-  // email: the signup email, else the login email.
-  const contactColumns: Column<AccountRow>[] = [
-    { key: "phone", label: "Phone", sortValue: (row) => row.Phone, render: (row) => displayPhone(row.Phone) || <span className="muted-cell">—</span> },
-    {
-      key: "email",
-      label: "Email",
-      sortValue: (row) => row.SignupEmail || row.LoginEmail,
-      render: (row) => row.SignupEmail || row.LoginEmail || <span className="muted-cell">—</span>
-    }
-  ];
-
   const columns: Column<AccountRow>[] = [
     {
       key: "name",
@@ -150,7 +137,8 @@ export function AccountsPage({ navigate }: { navigate: Navigate }) {
       )
     },
     { key: "id", label: "ID", className: "mono muted-cell", sortValue: (row) => row.ID, render: (row) => row.ID },
-    ...contactColumns,
+    { key: "phone", label: "Phone", sortValue: (row) => row.Phone, render: (row) => displayPhone(row.Phone) || <span className="muted-cell">—</span> },
+    { key: "email", label: "Email", sortValue: (row) => row.LoginEmail, render: (row) => row.LoginEmail || <span className="muted-cell">—</span> },
     {
       key: "active",
       label: "Last active",

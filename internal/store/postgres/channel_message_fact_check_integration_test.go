@@ -68,6 +68,12 @@ func TestChannelFactCheckSurvivesReadPaths(t *testing.T) {
 	}
 
 	// 作者写入结论。
+	if _, err := channels.EditFactCheck(ctx, domain.EditFactCheckRequest{UserID: owner.ID, ChannelID: channelID, MessageID: post.Message.ID, Text: "denied"}); !errors.Is(err, domain.ErrFactCheckForbidden) {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE users SET fact_checker=true WHERE id=$1", owner.ID); err != nil {
+		t.Fatal(err)
+	}
 	res, err := channels.EditFactCheck(ctx, domain.EditFactCheckRequest{
 		UserID: owner.ID, ChannelID: channelID, MessageID: post.Message.ID,
 		Text: "The claim is false.", Country: "DE", Date: 1_700_100_400,

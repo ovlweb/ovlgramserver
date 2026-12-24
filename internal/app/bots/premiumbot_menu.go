@@ -50,39 +50,11 @@ const (
 func WithPremiumMiniAppURL(rawURL string) Option {
 	return func(s *Service) {
 		rawURL = strings.TrimSpace(rawURL)
-		if u, err := url.Parse(rawURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		if !validBotWebAppURL(domain.PremiumBotUserID, rawURL) {
 			rawURL = ""
 		}
 		s.premiumMiniAppURL = rawURL
 	}
-}
-
-// WithTermsURLs sets the Stars and Premium terms pages @premiumbot links
-// (internal/terms). Anything that is not an absolute http(s) URL links none.
-func WithTermsURLs(starsURL, premiumURL string) Option {
-	return func(s *Service) {
-		s.starsTermsURL = absoluteHTTPURL(starsURL)
-		s.premiumTermsURL = absoluteHTTPURL(premiumURL)
-	}
-}
-
-func absoluteHTTPURL(rawURL string) string {
-	rawURL = strings.TrimSpace(rawURL)
-	if u, err := url.Parse(rawURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return ""
-	}
-	return rawURL
-}
-
-// premiumTermsNote ends a page with "By paying you accept the <terms>."
-// when the server publishes those terms.
-func premiumTermsNote(t *premiumText, label, termsURL string) {
-	if termsURL == "" {
-		return
-	}
-	t.plain("\n\nBy paying you accept the ")
-	t.link(label, termsURL)
-	t.plain(".")
 }
 
 // PremiumMiniAppURL derives <publicBaseURL>/miniapps/premium/ under the same
@@ -121,7 +93,14 @@ type starsBalanceSource interface {
 type premiumText = menuText
 
 func premiumCallbackButton(text, data string) domain.MarkupButton {
-	return menuCallbackButton(text, data)
+	btn := menuCallbackButton(text, data)
+	switch data {
+	case premiumCBBuy, premiumCBStars:
+		btn.Style = domain.MarkupButtonStylePrimary
+	case premiumCBUsernames, premiumCBPrefix + "number":
+		btn.Style = domain.MarkupButtonStyleSuccess
+	}
+	return btn
 }
 
 func premiumBackRow(data string) []domain.MarkupButton {
@@ -159,65 +138,7 @@ type premiumAccount struct {
 	known       bool      // false when the user row could not be read
 	balance     int64
 	hasBalance  bool
-	paid        int64 // purchased Stars left for Premium and usernames
-	hasPaid     bool  // paid-only mode is on and paid could be read
 }
-
-// starsPaidSource reads the purchased Stars budget (stars.Service).
-type starsPaidSource interface {
-	PaidStarsAvailable(ctx context.Context, userID int64) (int64, bool, error)
-}
-
-// paidStarsAvailable is the purchased Stars budget; ok=false when paid-only
-// mode is off or the budget cannot be read (the payment store still decides).
-func (s *Service) paidStarsAvailable(ctx context.Context, userID int64) (int64, bool) {
-	if !s.starsPaidOnly {
-		return 0, false
-	}
-	src, ok := s.stars.(starsPaidSource)
-	if !ok {
-		return 0, false
-	}
-	paid, ok, err := src.PaidStarsAvailable(ctx, userID)
-	if err != nil || !ok {
-		return 0, false
-	}
-	return paid, true
-}
-
-// PaidStarsForPremium is the buyer's purchased Stars budget for the Premium
-// checkout form; ok=false when paid-only mode is off or unknown.
-func (s *Service) PaidStarsForPremium(ctx context.Context, userID int64) (int64, bool) {
-	if s == nil {
-		return 0, false
-	}
-	return s.paidStarsAvailable(ctx, userID)
-}
-
-// NotifyPaidStarsRequired explains in the @PremiumBot chat why a Premium
-// payment was refused and offers the Top Up page.
-func (s *Service) NotifyPaidStarsRequired(ctx context.Context, userID, price int64) {
-	if s == nil || userID <= 0 {
-		return
-	}
-	paid, _ := s.paidStarsAvailable(ctx, userID)
-	mu := s.serviceBotReplyLock(domain.PremiumBotUserID, userID)
-	mu.Lock()
-	defer mu.Unlock()
-	stars := branding.StarsName()
-	var t premiumText
-	t.bold("⚠️ Premium wasn't bought")
-	t.plain(fmt.Sprintf("\n\nPremium costs %d %s and is paid only with %s you bought. You have ", price, premiumStarsShort(), stars))
-	t.bold(strconv.FormatInt(paid, 10))
-	t.plain(" bought " + stars + ".\n\nFree " + stars + " (the sign-up bonus and /claim) and " + stars +
-		" received from other people still pay for gifts and everything else. Top up to buy Premium.")
-	s.sendServiceBotReply(ctx, domain.PremiumBotUserID, userID, t.reply(premiumKeyboard(
-		[]domain.MarkupButton{premiumCallbackButton("⭐ Top Up "+stars, premiumCBStars)},
-	)))
-}
-
-// paidOnlyNote explains the rule in one line.
-const paidOnlyNote = "Premium and usernames are paid only with Stars you bought. Free and received Stars still pay for gifts and everything else."
 
 func (s *Service) premiumAccount(ctx context.Context, userID int64) premiumAccount {
 	var acc premiumAccount
@@ -234,7 +155,6 @@ func (s *Service) premiumAccount(ctx context.Context, userID int64) premiumAccou
 			acc.balance, acc.hasBalance = bal.Balance, true
 		}
 	}
-	acc.paid, acc.hasPaid = s.paidStarsAvailable(ctx, userID)
 	return acc
 }
 
@@ -285,9 +205,6 @@ func (s *Service) premiumMainMenu(ctx context.Context, userID int64) botReply {
 		t.plain("\n💰 ")
 		t.bold(strconv.FormatInt(acc.balance, 10))
 		t.plain(" " + stars)
-		if acc.hasPaid {
-			t.plain(" (bought: " + strconv.FormatInt(acc.paid, 10) + ")")
-		}
 	}
 
 	status := "⭐ Get Premium"
@@ -311,7 +228,11 @@ func (s *Service) premiumMainMenu(ctx context.Context, userID int64) botReply {
 		// Paired with About so the menu does not grow a row.
 		rows[3] = append(rows[3], premiumCallbackButton("🏷 Usernames", premiumCBUsernames))
 	}
-	if s.premiumMiniAppURL != "" {
+	if s.fragmentWallet != nil && s.invoicePayments() != nil {
+		rows = append(rows, []domain.MarkupButton{premiumCallbackButton("Anonymous +888 number · 500 ⭐", premiumCBPrefix+"number")})
+	}
+	// Local HTTP launch uses the registered bot menu. Inline web apps require HTTPS.
+	if strings.HasPrefix(s.premiumMiniAppURL, "https://") {
 		rows = append(rows, []domain.MarkupButton{{Type: domain.MarkupButtonWebView, Text: "📱 Open app", URL: s.premiumMiniAppURL}})
 	}
 	return t.reply(premiumKeyboard(rows...))
@@ -361,16 +282,11 @@ func (s *Service) premiumBuyPage(ctx context.Context) botReply {
 			fmt.Sprintf("%s%d", premiumCBInvoice, plan.Months),
 		)})
 	}
-	if s.starsPaidOnly {
-		t.plain("\n\n⚠️ Premium is paid only with " + branding.StarsName() + " you bought (")
-		t.bold("⭐ " + branding.StarsName() + " → Top Up")
-		t.plain("). Free and received " + branding.StarsName() + " don't count.")
-	}
 	t.plain("\n\nTo gift Premium to someone else, use ")
 	t.bold("Gift Premium")
 	t.plain(" in the menu.")
-	premiumTermsNote(&t, branding.PremiumName()+" terms", s.premiumTermsURL)
 	rows = append(rows, premiumBackRow(premiumCBMain))
+	premiumTermsNote(&t, branding.PremiumName()+" terms", s.premiumTermsURL)
 	return t.reply(premiumKeyboard(rows...))
 }
 
@@ -392,14 +308,11 @@ func (s *Service) premiumStarsPage(ctx context.Context, userID int64) botReply {
 		t.bold(strconv.FormatInt(acc.balance, 10))
 		t.plain(" " + stars + ".\n\n")
 	}
-	if acc.hasPaid {
-		t.plain("Bought " + stars + " left for Premium and usernames: ")
-		t.bold(strconv.FormatInt(acc.paid, 10))
-		t.plain(".\n\n" + paidOnlyNote)
-	} else {
-		t.plain(stars + " pay for Premium and gifts.")
-	}
+	t.plain(stars + " pay for Premium and gifts.")
 	rows := make([][]domain.MarkupButton, 0, 3)
+	if s.fragmentWallet != nil && s.fragmentWallet.Funding().StarsPrice > 0 {
+		rows = append(rows, []domain.MarkupButton{premiumCallbackButton("Buy Stars with GRAM", premiumCBPrefix+"gram")})
+	}
 	if s.cryptoPayOpen() {
 		t.plain("\n\nBuy more with crypto: tap ")
 		t.bold("Buy " + premiumStarsShort())
@@ -497,6 +410,23 @@ func (s *Service) onPremiumCallback(ctx context.Context, query domain.BotCallbac
 		s.clearPremiumState(sendCtx, userID)
 	}
 	switch {
+	case data == premiumCBPrefix+"gram" && s.fragmentWallet != nil:
+		id, n, e := s.fragmentWallet.QuoteGramStars(sendCtx, userID)
+		if e != nil {
+			return domain.BotCallbackAnswer{Alert: true, Message: "Activate OWallet first. The exchange requires an active wallet."}, true, nil
+		}
+		page = botReply{Text: fmt.Sprintf("Spend 10 local GRAM for %d Stars? This quote expires in five minutes.", n), ReplyMarkup: premiumKeyboard([]domain.MarkupButton{premiumCallbackButton("Confirm · 10 GRAM", premiumCBPrefix+"exchange:"+id)}, premiumBackRow(premiumCBStars))}
+	case strings.HasPrefix(data, premiumCBPrefix+"exchange:") && s.fragmentWallet != nil:
+		n, e := s.fragmentWallet.ExchangeGramStars(sendCtx, userID, strings.TrimPrefix(data, premiumCBPrefix+"exchange:"))
+		if e != nil {
+			return domain.BotCallbackAnswer{Alert: true, Message: "Payment unavailable. Check your balance or request a new quote."}, true, nil
+		}
+		page = botReply{Text: fmt.Sprintf("Received %d Stars for 10 local GRAM.", n), ReplyMarkup: premiumKeyboard(premiumBackRow(premiumCBStars))}
+	case data == premiumCBPrefix+"number":
+		if s.sendNumberInvoice(sendCtx, userID) != nil {
+			return domain.BotCallbackAnswer{Message: "Number shop unavailable."}, true, nil
+		}
+		return domain.BotCallbackAnswer{Message: "Invoice sent."}, true, nil
 	case data == premiumCBNoop:
 		return domain.BotCallbackAnswer{}, true, nil
 	case data == premiumCBUsernames || strings.HasPrefix(data, premiumCBUsernames+":"):
@@ -563,4 +493,32 @@ func (s *Service) allowPremiumMenu(ctx context.Context, userID int64) (bool, int
 // page as a new message when that is not possible (showServiceBotMenuPage).
 func (s *Service) showPremiumPage(ctx context.Context, userID int64, msgID int, page botReply) {
 	s.showServiceBotMenuPage(ctx, domain.PremiumBotUserID, userID, msgID, page)
+}
+
+// WithTermsURLs sets the Stars and Premium terms pages @premiumbot links
+// (internal/terms). Anything that is not an absolute http(s) URL links none.
+func WithTermsURLs(starsURL, premiumURL string) Option {
+	return func(s *Service) {
+		s.starsTermsURL = absoluteHTTPURL(starsURL)
+		s.premiumTermsURL = absoluteHTTPURL(premiumURL)
+	}
+}
+
+func absoluteHTTPURL(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if u, err := url.Parse(rawURL); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return rawURL
+}
+
+// premiumTermsNote ends a page with "By paying you accept the <terms>."
+// when the server publishes those terms.
+func premiumTermsNote(t *premiumText, label, termsURL string) {
+	if termsURL == "" {
+		return
+	}
+	t.plain("\n\nBy paying you accept the ")
+	t.link(label, termsURL)
+	t.plain(".")
 }

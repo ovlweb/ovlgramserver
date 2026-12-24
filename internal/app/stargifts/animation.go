@@ -21,18 +21,24 @@ func (s *Service) PrepareAnimation(fileName string, data []byte) (domain.StarGif
 	return prepareAnimation(fileName, data)
 }
 
+// PreparePackAnimation validates uploaded TGS exactly like PrepareAnimation.
+// A TGS that already contains the normalized JSON can keep its original gzip bytes.
+func (s *Service) PreparePackAnimation(fileName string, data []byte) (domain.StarGiftAnimation, error) {
+	return prepareAnimationWithPolicy(fileName, data, false, true)
+}
+
 // PrepareOfficialAnimation preserves expressions present in Telegram's signed-in official
 // snapshot. Callers must first verify the file against manifest size and SHA-256; ordinary
 // operator uploads continue through PrepareAnimation and reject expressions.
 func (s *Service) PrepareOfficialAnimation(fileName string, data []byte) (domain.StarGiftAnimation, error) {
-	return prepareAnimationWithPolicy(fileName, data, true)
+	return prepareAnimationWithPolicy(fileName, data, true, false)
 }
 
 func prepareAnimation(fileName string, data []byte) (domain.StarGiftAnimation, error) {
-	return prepareAnimationWithPolicy(fileName, data, false)
+	return prepareAnimationWithPolicy(fileName, data, false, false)
 }
 
-func prepareAnimationWithPolicy(fileName string, data []byte, allowExpressions bool) (domain.StarGiftAnimation, error) {
+func prepareAnimationWithPolicy(fileName string, data []byte, allowExpressions, preserveNormalizedTGS bool) (domain.StarGiftAnimation, error) {
 	fileName = strings.TrimSpace(filepath.Base(fileName))
 	ext := strings.ToLower(filepath.Ext(fileName))
 	format := domain.StarGiftAnimationLottie
@@ -61,9 +67,12 @@ func prepareAnimationWithPolicy(fileName string, data []byte, allowExpressions b
 	if err != nil {
 		return domain.StarGiftAnimation{}, err
 	}
-	tgs, err := gzipLottie(normalized)
-	if err != nil || int64(len(tgs)) > domain.MaxStarGiftTGSBytes {
-		return domain.StarGiftAnimation{}, domain.ErrStarGiftFileInvalid
+	tgs := data
+	if !preserveNormalizedTGS || format != domain.StarGiftAnimationTGS || !bytes.Equal(rawJSON, normalized) {
+		tgs, err = gzipLottie(normalized)
+		if err != nil || int64(len(tgs)) > domain.MaxStarGiftTGSBytes {
+			return domain.StarGiftAnimation{}, domain.ErrStarGiftFileInvalid
+		}
 	}
 	sum := sha256.Sum256(tgs)
 	return domain.StarGiftAnimation{

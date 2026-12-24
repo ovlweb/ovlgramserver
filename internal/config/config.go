@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/text/language"
 
+	"telesrv/internal/app/cryptopay"
+	"telesrv/internal/app/cryptopay/hdkey"
 	"telesrv/internal/app/files"
 	"telesrv/internal/branding"
 	"telesrv/internal/domain"
@@ -21,7 +23,6 @@ import (
 	"telesrv/internal/links"
 	"telesrv/internal/maptiles"
 	"telesrv/internal/premiumtext"
-	"telesrv/internal/venuesearch"
 )
 
 // Storage retention modes for TELESRV_STORAGE_RETENTION_MODE. See
@@ -39,6 +40,7 @@ const (
 
 // Config 是 telesrv 的运行配置。
 type Config struct {
+	Promotion domain.Promotion
 	// UnknownEnvKeys lists TELESRV_* keys from the environment or config file
 	// that no code reads (usually typos), with a "did you mean" hint. Startup
 	// logs them as a warning; they never fail the load.
@@ -132,14 +134,9 @@ type Config struct {
 	// PublicBaseURL 是所有客户端可见 telesrv 链接的公开根 URL。
 	// 生产默认 https://owpengram.org；本地可设为 http://127.0.0.1:2401。
 	PublicBaseURL string
-	// PublicSiteURL is the server's website (TELESRV_PUBLIC_SITE_URL): the
-	// language packs point Telegram's website links (terms, privacy policy,
-	// FAQ, blog) at it. Empty keeps https://telegram.org.
 	PublicSiteURL string
-	// TermsContact (TELESRV_TERMS_CONTACT) is the contact line of this
-	// server's terms pages (internal/terms): an email address, an http(s)
-	// URL, an @username or free text. Empty shows a placeholder.
-	TermsContact string
+	TermsContact  string
+	TestWalletURL string
 	// UpdatePublicURL is advertised to native clients through
 	// help.getConfig.autoupdate_url_prefix. Empty disables desktop updates.
 	UpdatePublicURL string
@@ -334,8 +331,7 @@ type Config struct {
 	EmailSignupEnable bool
 	// EmailSignupPhonePrefixes 是账号实际可见的 users.phone 短号码
 	// （domain.NewEmailSignupDisplayPhone）随机选用的号段前缀列表，逗号分隔，
-	// 默认仅 "0"（domain.AnonymousPhonePrefix：+0 匿名号段，不可能是真实号码，也不会被
-	// 客户端当成 Fragment +888 收藏号码）。注意这与合成 wire 号码（domain.EncodeEmailPhone，sendCode
+	// 默认仅 "888"。注意这与合成 wire 号码（domain.EncodeEmailPhone，sendCode
 	// 阶段用于携带邮箱本身）无关——那个前缀恒为 "888" 且从不下发给客户端；
 	// 这里只影响注册后账号真正落库/展示的号码好不好看，可通过
 	// help.getAppConfig 的 email_signup_phone_prefixes 下发给客户端，管理员
@@ -384,6 +380,7 @@ type Config struct {
 	// served by the public link Web listener. Off: the routes answer 404 and
 	// a menu button set earlier is reset.
 	BuiltinMiniAppsEnabled bool
+	ServerlessEnabled      bool
 	// PublicStatsEnabled serves rounded server-wide totals (people, online
 	// now, messages in the last 24 hours) at /owpengram/public-stats
 	// (internal/publicstats) for a public website. Off: the path answers 404.
@@ -401,28 +398,6 @@ type Config struct {
 	// MapTileAttribution is the credit clients must show over the map
 	// (app config owpengram_map_attribution).
 	MapTileAttribution string
-	// VenueSearchEnabled turns on the @geo venue search (internal/venuesearch):
-	// the location picker's "nearby places" and place search. Off: @geo still
-	// exists and is still advertised (so clients never fall back to resolving
-	// someone else's @foursquare with the user's location), but answers no
-	// places.
-	VenueSearchEnabled bool
-	// VenueSearchOverpassURL is an optional (self-hosted) Overpass API endpoint
-	// for the nearby list; empty uses Photon /reverse.
-	VenueSearchOverpassURL string
-	// VenueSearchPhotonURL is the Photon geocoder base URL used for text
-	// search and, without an Overpass URL, the nearby list; empty disables them.
-	VenueSearchPhotonURL string
-	// VenueSearchTimeout bounds one upstream request.
-	VenueSearchTimeout time.Duration
-	// VenueSearchRadiusMeters is the nearby search radius.
-	VenueSearchRadiusMeters int
-	// VenueSearchCacheTTL is how long a lookup's result is reused.
-	VenueSearchCacheTTL time.Duration
-	// VenueSearchUpstreamRatePerMin caps upstream requests per minute, server-wide.
-	VenueSearchUpstreamRatePerMin int
-	// VenueSearchUserRatePerMin caps lookups per user per minute.
-	VenueSearchUserRatePerMin int
 	// ExternalMediaEnable 控制是否启用外链媒体抓取（inputMediaPhoto/DocumentExternal）。
 	// 默认开启：服务端 SSRF 安全抓取用户 URL 并铸造 Photo/Document（含 SSRF 防护/大小/限速）。
 	ExternalMediaEnable bool
@@ -609,13 +584,6 @@ type Config struct {
 	// the owner decided; free accounts get AICOMPOSE_FLOOD_PREMIUM, which
 	// every client turns into a Premium upsell.
 	AIPremiumOnly bool
-	// ChatBotKnowledgeFile (TELESRV_CHATBOT_KNOWLEDGE_FILE) is an optional
-	// UTF-8 text file with the operator's own @ChatBot knowledge (about this
-	// server, its rules, contacts). ChatBotKnowledgeMode
-	// (TELESRV_CHATBOT_KNOWLEDGE_MODE) is "append" (default: after the
-	// built-in OwpenGram knowledge) or "replace" (instead of it).
-	ChatBotKnowledgeFile string
-	ChatBotKnowledgeMode string
 	// TranslationChatPremiumOnly (TELESRV_TRANSLATION_CHAT_PREMIUM_ONLY,
 	// default true) keeps whole-chat translation (translateText with several
 	// message ids) for Premium accounts, except in channels with
@@ -834,8 +802,9 @@ type Config struct {
 	// whisper.cpp server's POST /inference (multipart "file" -> {"text"}).
 	// Empty = voice transcription unavailable (TRANSCRIPTION_FAILED).
 	// ASRTimeout bounds one job end to end (queue + ffmpeg + whisper).
-	ASRURL     string
-	ASRTimeout time.Duration
+	ASRURL           string
+	ASRModel, ASRKey string
+	ASRTimeout       time.Duration
 	// ASRLanguage is whisper's "language" field; "auto" detects it.
 	ASRLanguage string
 	// ASRFFmpeg converts voice notes (OGG/Opus) and round videos to 16 kHz
@@ -852,18 +821,6 @@ type Config struct {
 	// ASRSyncWait: how long messages.transcribeAudio waits for the result
 	// before answering pending (then updateTranscribedAudio). 0 = never waits.
 	ASRSyncWait time.Duration
-
-	// SpeechModelsFetch lets the server download the on-device speech models
-	// (messages.getTranscriptionModels, internal/seed/speechmodels) in the
-	// background after startup. Off, only files already stored or found in
-	// SpeechModelsDir are served.
-	SpeechModelsFetch bool
-	// SpeechModelsBaseURL replaces the upstream raw GitHub URL (a mirror laid
-	// out as <base>/<commit>/<path>); empty = upstream.
-	SpeechModelsBaseURL string
-	// SpeechModelsDir is checked before any download: <dir>/<commit>/<file>
-	// or <dir>/<file>, used when its sha256 matches the manifest.
-	SpeechModelsDir string
 
 	// DefaultStickerSetID 是新注册账号自动安装的默认贴纸集 id；<=0 关闭（默认关闭）。
 	// 曾经默认指向 UtyaDuck（Telegram 版权素材），迁移 20260721202007 backfill 过存量账号；
@@ -889,27 +846,23 @@ type Config struct {
 	// StarsMonthlyClaimInterval is the cooldown between successful /claim
 	// uses, counted from the previous successful claim.
 	StarsMonthlyClaimInterval time.Duration
-	// Crypto payments (internal/app/cryptopay, through NOWPayments) are
-	// configured in the admin panel (Economy > Crypto payments), not here:
-	// .env only holds the credentials key and the checkout URL below. The
-	// retired TELESRV_CRYPTOPAY_* settings (the removed server wallet's) are
-	// ignored with a warning (removedCryptoPayEnvKeys).
-	//
-	// CryptoPayProblems are crypto payment configuration problems already
-	// dealt with while loading (e.g. an unusable checkout URL); shown in
-	// the admin panel.
+	// CryptoPay is the self-hosted, watch-only crypto payment receiver
+	// (TELESRV_CRYPTOPAY_*): Stars bought with on-chain coins through
+	// @premiumbot. Disabled by default; validated by cryptopay.ParseSettings,
+	// which refuses any private key material in TELESRV_CRYPTOPAY_XPUB.
+	CryptoPay cryptopay.Settings
+	// CryptoPayRaw is the same .env input, unparsed: the admin panel's
+	// runtime overrides (enabled, xpub, chains, RPC URL, confirmations) are
+	// applied on top of it (cryptopay.MergeOverride).
+	CryptoPayRaw cryptopay.RawSettings
+	// CryptoPayProblems are .env crypto payment problems already dealt with
+	// while loading (e.g. private key material dropped from the xpub
+	// setting); shown in the admin panel.
 	CryptoPayProblems []string
-	// CryptoPayWalletKey (TELESRV_CRYPTOPAY_WALLET_KEY; the name is kept from
-	// the removed server wallet) is the credentials key: it encrypts the
-	// NOWPayments API key and IPN secret in the database (package
-	// cryptopay/credkey). Generated and written to ConfigFile when the admin
-	// panel first saves them. Missing or invalid is never fatal: the stored
-	// credentials then cannot be opened and crypto payments stay off.
+	// CryptoPayWalletKey (TELESRV_CRYPTOPAY_WALLET_KEY) encrypts the server
+	// wallet's recovery phrase in the database; generated and written to
+	// ConfigFile when the admin panel creates the wallet.
 	CryptoPayWalletKey string
-	// CryptoPayCheckoutBaseURL (TELESRV_CRYPTOPAY_CHECKOUT_BASE_URL) is the
-	// origin the apps' payment form points at: <base>/pay/<token>. See
-	// cryptoPayCheckoutBaseURL for the default.
-	CryptoPayCheckoutBaseURL string
 	// ConfigFile is the env file the configuration was read from (see
 	// Load); "" for ValidateEnvFile / tests.
 	ConfigFile string
@@ -1068,17 +1021,16 @@ type Config struct {
 	// exposed on a deployment that isn't specifically testing it.
 	HideThirdPartyVerification bool
 
-	// NewsEnabled (TELESRV_NEWS_ENABLED, default false) sends app config
-	// news_feed="enabled" instead of "disabled". Clients from layer 235 on
-	// (tdesktop 7.5+) treat a missing key as enabled and then show the News
-	// section and "Add to News" instead of "Join" on channels, so the server
-	// always sends the key explicitly.
-	NewsEnabled bool
-
-	// WalletEnabled (TELESRV_WALLET_ENABLED, default false) sends app config
-	// wallet_available=true, which shows the client's "Money" wallet section.
-	// Keep it off until the server's wallet is backed by a real chain.
-	WalletEnabled bool
+	// NewsEnabled and WalletEnabled are advertised through client app config.
+	NewsEnabled            bool
+	WalletEnabled          bool
+	WalletStarsPerPack     int64
+	WalletDonationsEnabled bool
+	WalletCryptoRPCURL     string
+	WalletCryptoChainID    int64
+	WalletCryptoNetwork    string
+	WalletCryptoUSDC       string
+	WalletCryptoXPub       string
 
 	// CollectibleUsernameURLTemplate is the landing URL recorded on a minted
 	// collectible username when the mint request carries no explicit URL.
@@ -1275,6 +1227,12 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_PUBLIC_BASE_URL: %w", err)
 	}
+	testWalletURL := strings.TrimSpace(envAllowEmptyOr("TELESRV_TEST_WALLET_URL", ""))
+	if testWalletURL != "" {
+		if _, ok := domain.FragmentWalletURL(testWalletURL); !ok {
+			return Config{}, fmt.Errorf("TELESRV_TEST_WALLET_URL must be an HTTPS wallet URL or an HTTP loopback wallet URL ending in %s", domain.FragmentWalletPath)
+		}
+	}
 	publicSiteURL := strings.TrimSpace(envAllowEmptyOr("TELESRV_PUBLIC_SITE_URL", ""))
 	if publicSiteURL != "" {
 		publicSiteURL, err = links.ValidateBaseURL(publicSiteURL)
@@ -1339,18 +1297,35 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("TELESRV_AUTOSUBSCRIBE_CHANNELS: %w", err)
 	}
-	// Crypto payments never stop the messenger: their settings live in the
-	// admin panel (cryptopay.Service.LoadOverride turns them off with a
-	// reason when they cannot be used); .env only has these two.
-	var cryptoPayProblems []string
-	cryptoWalletKey := strings.TrimSpace(envAllowEmptyOr("TELESRV_CRYPTOPAY_WALLET_KEY", ""))
-	cryptoCheckoutBaseURL, checkoutProblem := cryptoPayCheckoutBaseURL(
-		envAllowEmptyOr("TELESRV_CRYPTOPAY_CHECKOUT_BASE_URL", ""),
-		envAllowEmptyOr("TELESRV_PUBLIC_WEB_BASE_URL", ""),
-		publicWebBaseURL, publicBaseURL)
-	if checkoutProblem != "" {
-		cryptoPayProblems = append(cryptoPayProblems, checkoutProblem)
+	// Crypto payments never stop the messenger: settings that cannot be used
+	// only turn crypto payments off (cryptopay.Service.LoadOverride, which
+	// validates them merged with the admin panel's, logs an ERROR line and
+	// shows the reason in the panel).
+	cryptoPayRaw := cryptopay.RawSettings{
+		Enabled:       envBoolOr("TELESRV_CRYPTOPAY_ENABLED", false),
+		Chains:        envAllowEmptyOr("TELESRV_CRYPTOPAY_CHAINS", ""),
+		RPCURL:        envAllowEmptyOr("TELESRV_CRYPTOPAY_RPC_URL", ""),
+		XPub:          envAllowEmptyOr("TELESRV_CRYPTOPAY_XPUB", ""),
+		Confirmations: envAllowEmptyOr("TELESRV_CRYPTOPAY_CONFIRMATIONS", ""),
+		ExplorerURL:   envAllowEmptyOr("TELESRV_CRYPTOPAY_EXPLORER_URL", ""),
+		Tokens:        envAllowEmptyOr("TELESRV_CRYPTOPAY_TOKENS", ""),
+		Packages:      envAllowEmptyOr("TELESRV_CRYPTOPAY_PACKAGES", ""),
+		Rates:         envAllowEmptyOr("TELESRV_CRYPTOPAY_RATES", ""),
+		InvoiceTTL:    envDurationOr("TELESRV_CRYPTOPAY_INVOICE_TTL", time.Hour),
+		PollInterval:  envDurationOr("TELESRV_CRYPTOPAY_POLL_INTERVAL", 5*time.Second),
+		LateWindow:    envDurationOr("TELESRV_CRYPTOPAY_LATE_WINDOW", 72*time.Hour),
 	}
+	var cryptoPayProblems []string
+	if hdkey.LooksLikePrivateMaterial(cryptoPayRaw.XPub) {
+		cryptoPayRaw.XPub = ""
+		cryptoPayProblems = append(cryptoPayProblems, "TELESRV_CRYPTOPAY_XPUB holds private key material (a seed phrase or private key), "+
+			"so it was ignored: remove it from .env and treat that wallet as exposed")
+	}
+	cryptoPay, err := cryptopay.ParseSettings(cryptoPayRaw)
+	if err != nil {
+		cryptoPay = cryptopay.Settings{}
+	}
+	cryptoWalletKey := strings.TrimSpace(envAllowEmptyOr("TELESRV_CRYPTOPAY_WALLET_KEY", ""))
 	cfg := Config{
 		ListenAddr:      envOr("TELESRV_LISTEN", "0.0.0.0:2398"),
 		WebSocketEnable: envBoolOr("TELESRV_WEBSOCKET_ENABLE", true),
@@ -1418,6 +1393,7 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		PublicBaseURL:                        publicBaseURL,
 		PublicSiteURL:                        publicSiteURL,
 		TermsContact:                         strings.TrimSpace(envAllowEmptyOr("TELESRV_TERMS_CONTACT", "")),
+		TestWalletURL:                        testWalletURL,
 		UpdatePublicURL:                      updatePublicURL,
 		UpdateServiceURL:                     updateServiceURL,
 		UpdateRequestTimeout:                 envDurationOr("TELESRV_UPDATE_REQUEST_TIMEOUT", 2*time.Second),
@@ -1483,7 +1459,7 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		LoginEmailEnable:            envBoolOr("TELESRV_LOGIN_EMAIL_ENABLE", false),
 		LoginEmailRequireSetup:      envBoolOr("TELESRV_LOGIN_EMAIL_REQUIRE_SETUP", false),
 		EmailSignupEnable:           envBoolOr("TELESRV_EMAIL_SIGNUP_ENABLE", false),
-		EmailSignupPhonePrefixes:    normalizePhonePrefixes(envListOr("TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES", []string{domain.AnonymousPhonePrefix})),
+		EmailSignupPhonePrefixes:    normalizePhonePrefixes(envListOr("TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES", []string{"888"})),
 		EmailAllowedDomains:         normalizeEmailDomains(envListOr("TELESRV_EMAIL_ALLOWED_DOMAINS", nil)),
 		LoginEmailCodeLength:        envIntOr("TELESRV_LOGIN_EMAIL_CODE_LENGTH", 6),
 		PhoneCodeDeliveryProvider:   strings.ToLower(strings.TrimSpace(envOr("TELESRV_PHONE_CODE_DELIVERY_PROVIDER", "development"))),
@@ -1540,21 +1516,14 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		MapboxToken:                       envOr("TELESRV_MAPBOX_TOKEN", ""),
 		MapTileCacheDir:                   strings.TrimSpace(envOr("TELESRV_MAPTILE_CACHE_DIR", "data/maptiles")),
 		MapTilesEnabled:                   envBoolOr("TELESRV_MAP_TILES_ENABLED", true),
+		ServerlessEnabled:                 envBoolOr("TELESRV_SERVERLESS_ENABLED", false),
 		BuiltinMiniAppsEnabled:            envBoolOr("TELESRV_BUILTIN_MINIAPPS_ENABLED", true),
-		PublicStatsEnabled:                envBoolOr("TELESRV_PUBLIC_STATS_ENABLED", true),
+		PublicStatsEnabled:                envBoolOr("TELESRV_PUBLIC_STATS_ENABLED", false),
 		MapTileUpstream:                   strings.TrimSpace(envOr("TELESRV_MAP_TILE_UPSTREAM", maptiles.DefaultUpstream)),
 		MapTileCacheDays:                  envIntOr("TELESRV_MAP_TILE_CACHE_DAYS", 30),
 		MapTileCacheMaxMB:                 envIntOr("TELESRV_MAP_TILE_CACHE_MAX_MB", 2048),
 		MapTilePublicURL:                  strings.TrimSpace(envOr("TELESRV_MAP_TILE_PUBLIC_URL", "")),
 		MapTileAttribution:                strings.TrimSpace(envOr("TELESRV_MAP_TILE_ATTRIBUTION", maptiles.DefaultAttribution)),
-		VenueSearchEnabled:                envBoolOr("TELESRV_VENUE_SEARCH_ENABLED", true),
-		VenueSearchOverpassURL:            strings.TrimSpace(envAllowEmptyOr("TELESRV_VENUE_SEARCH_OVERPASS_URL", "")),
-		VenueSearchPhotonURL:              strings.TrimSpace(envAllowEmptyOr("TELESRV_VENUE_SEARCH_PHOTON_URL", venuesearch.DefaultPhotonURL)),
-		VenueSearchTimeout:                envDurationOr("TELESRV_VENUE_SEARCH_TIMEOUT", venuesearch.DefaultTimeout),
-		VenueSearchRadiusMeters:           envIntOr("TELESRV_VENUE_SEARCH_RADIUS_METERS", venuesearch.DefaultRadiusMeters),
-		VenueSearchCacheTTL:               envDurationOr("TELESRV_VENUE_SEARCH_CACHE_TTL", venuesearch.DefaultCacheTTL),
-		VenueSearchUpstreamRatePerMin:     envIntOr("TELESRV_VENUE_SEARCH_UPSTREAM_RATE_PER_MIN", venuesearch.DefaultUpstreamRatePerMin),
-		VenueSearchUserRatePerMin:         envIntOr("TELESRV_VENUE_SEARCH_USER_RATE_PER_MIN", 20),
 		ExternalMediaEnable:               envBoolOr("TELESRV_EXTERNAL_MEDIA_ENABLE", true),
 		ExternalMediaMaxBytes:             int64(envIntOr("TELESRV_EXTERNAL_MEDIA_MAX_BYTES", 10<<20)),
 		ExternalMediaRatePerMin:           envIntOr("TELESRV_EXTERNAL_MEDIA_RATE_PER_MIN", 60),
@@ -1569,8 +1538,6 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		AIRateWindow:                      envDurationOr("TELESRV_AI_RATE_WINDOW", time.Minute),
 		AIPrivacyLogContent:               envBoolOr("TELESRV_AI_LOG_CONTENT", false),
 		AIPremiumOnly:                     envBoolOr("TELESRV_AI_PREMIUM_ONLY", true),
-		ChatBotKnowledgeFile:              strings.TrimSpace(envOr("TELESRV_CHATBOT_KNOWLEDGE_FILE", "")),
-		ChatBotKnowledgeMode:              strings.ToLower(strings.TrimSpace(envOr("TELESRV_CHATBOT_KNOWLEDGE_MODE", "append"))),
 		TranslationChatPremiumOnly:        envBoolOr("TELESRV_TRANSLATION_CHAT_PREMIUM_ONLY", true),
 		TranslationEnabled:                envBoolOr("TELESRV_TRANSLATION_ENABLED", true),
 		TranslationProviders:              envListOr("TELESRV_TRANSLATION_PROVIDERS", []string{}),
@@ -1672,8 +1639,9 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		CallSignalingRate:      envIntOr("TELESRV_CALL_SIGNALING_RATE", 50),
 		CallExpiryInterval:     envDurationOr("TELESRV_CALL_EXPIRY_INTERVAL", time.Second),
 
-		PremiumGrantMonths:          envIntOr("TELESRV_PREMIUM_GRANT_MONTHS", 3),
-		AutoSubscribeChannels:       autoSubscribeChannels,
+		PremiumGrantMonths:    envIntOr("TELESRV_PREMIUM_GRANT_MONTHS", 3),
+		AutoSubscribeChannels: autoSubscribeChannels,
+		ASRModel:              strings.TrimSpace(envOr("TELESRV_ASR_MODEL", "")), ASRKey: strings.TrimSpace(envOr("TELESRV_ASR_API_KEY", "")),
 		ASRURL:                      strings.TrimSpace(envOr("TELESRV_ASR_URL", "")),
 		ASRTimeout:                  envDurationOr("TELESRV_ASR_TIMEOUT", 120*time.Second),
 		ASRLanguage:                 strings.TrimSpace(envOr("TELESRV_ASR_LANGUAGE", "auto")),
@@ -1682,9 +1650,6 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		ASRConcurrency:              envIntOr("TELESRV_ASR_CONCURRENCY", 1),
 		ASRMaxQueue:                 envIntOr("TELESRV_ASR_MAX_QUEUE", 16),
 		ASRSyncWait:                 envDurationOr("TELESRV_ASR_SYNC_WAIT", 8*time.Second),
-		SpeechModelsFetch:           envBoolOr("TELESRV_SPEECH_MODELS_FETCH", true),
-		SpeechModelsBaseURL:         strings.TrimSpace(envOr("TELESRV_SPEECH_MODELS_BASE_URL", "")),
-		SpeechModelsDir:             strings.TrimSpace(envOr("TELESRV_SPEECH_MODELS_DIR", "")),
 		DefaultStickerSetID:         envInt64Or("TELESRV_DEFAULT_STICKER_SET_ID", 0),
 		PasskeyRPID:                 envOr("TELESRV_PASSKEY_RP_ID", "owpengram.org"),
 		PasskeyAllowedOrigins:       envListOr("TELESRV_PASSKEY_ALLOWED_ORIGINS", nil),
@@ -1692,9 +1657,10 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		StarsMonthlyClaimAmount:     envInt64Or("TELESRV_STARS_MONTHLY_CLAIM_AMOUNT", 100),
 		StarsMonthlyClaimInterval:   envDurationOr("TELESRV_STARS_MONTHLY_CLAIM_INTERVAL", 30*24*time.Hour),
 		StarsAntiFarmGuardEnabled:   envBoolOr("TELESRV_STARS_ANTI_FARM_GUARD_ENABLED", true),
+		CryptoPay:                   cryptoPay,
+		CryptoPayRaw:                cryptoPayRaw,
 		CryptoPayProblems:           cryptoPayProblems,
 		CryptoPayWalletKey:          cryptoWalletKey,
-		CryptoPayCheckoutBaseURL:    cryptoCheckoutBaseURL,
 		StarsAntiFarmGuardThreshold: int(envInt64Or("TELESRV_STARS_ANTI_FARM_GUARD_THRESHOLD", 3)),
 		RatingEnabled:               envBoolOr("TELESRV_RATING_ENABLED", true),
 		RatingPendingDelay:          envDurationOr("TELESRV_RATING_PENDING_DELAY", 24*time.Hour),
@@ -1750,9 +1716,16 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 		BroadcastWorkerBatch:             envIntOr("TELESRV_BROADCAST_WORKER_BATCH", 50),
 		BroadcastWorkerMaterializeBatch:  envIntOr("TELESRV_BROADCAST_WORKER_MATERIALIZE_BATCH", 200),
 		BroadcastWorkerLease:             envDurationOr("TELESRV_BROADCAST_WORKER_LEASE", 30*time.Second),
-		HideThirdPartyVerification:       envBoolOr("TELESRV_HIDE_THIRD_PARTY_VERIFICATION", true),
+		HideThirdPartyVerification:       envBoolOr("TELESRV_HIDE_THIRD_PARTY_VERIFICATION", false),
 		NewsEnabled:                      envBoolOr("TELESRV_NEWS_ENABLED", false),
-		WalletEnabled:                    envBoolOr("TELESRV_WALLET_ENABLED", false),
+		WalletEnabled:                    envBoolOr("TELESRV_WALLET_ENABLED", true),
+		WalletStarsPerPack:               envInt64Or("TELESRV_WALLET_STARS_PER_PACK", 20),
+		WalletDonationsEnabled:           envBoolOr("TELESRV_DONATIONS_ENABLED", false),
+		WalletCryptoRPCURL:               envOr("TELESRV_WALLET_CRYPTO_RPC_URL", ""),
+		WalletCryptoChainID:              envInt64Or("TELESRV_WALLET_CRYPTO_CHAIN_ID", 0),
+		WalletCryptoNetwork:              envOr("TELESRV_WALLET_CRYPTO_NETWORK", ""),
+		WalletCryptoUSDC:                 envOr("TELESRV_WALLET_CRYPTO_USDC", ""),
+		WalletCryptoXPub:                 envOr("TELESRV_WALLET_CRYPTO_XPUB", ""),
 
 		GroupCallCheckTTL:        envDurationOr("TELESRV_GROUPCALL_CHECK_TTL", 45*time.Second),
 		GroupCallSweepInterval:   envDurationOr("TELESRV_GROUPCALL_SWEEP_INTERVAL", 10*time.Second),
@@ -1839,12 +1812,6 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 	if deprecatedWarning != "" {
 		cfg.DeprecatedEnvWarnings = append(cfg.DeprecatedEnvWarnings, deprecatedWarning)
 	}
-	if warning := removedCryptoPayEnvWarning(fileEnv); warning != "" {
-		cfg.DeprecatedEnvWarnings = append(cfg.DeprecatedEnvWarnings, warning)
-	}
-	if warning := removedGifSeedDirWarning(fileEnv); warning != "" {
-		cfg.DeprecatedEnvWarnings = append(cfg.DeprecatedEnvWarnings, warning)
-	}
 	premiumLimits, err := loadPremiumLimits(fileEnv, legacyUploadMax)
 	if err != nil {
 		return Config{}, err
@@ -1875,9 +1842,6 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 	if err := validateASRConfig(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := validateSpeechModelsConfig(cfg); err != nil {
-		return Config{}, err
-	}
 	if err := validateStorageConfig(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1892,16 +1856,8 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 	if err := validateMapTileConfig(cfg); err != nil {
 		return Config{}, err
 	}
-	if err := validateVenueSearchConfig(cfg); err != nil {
-		return Config{}, err
-	}
 	if err := validateBlobStorageConfig(cfg); err != nil {
 		return Config{}, err
-	}
-	switch cfg.ChatBotKnowledgeMode {
-	case "", "append", "replace":
-	default:
-		return Config{}, fmt.Errorf("TELESRV_CHATBOT_KNOWLEDGE_MODE must be \"append\" or \"replace\", got %q", cfg.ChatBotKnowledgeMode)
 	}
 	switch cfg.PostgresMode {
 	case PostgresModeEmbedded, PostgresModeExternal:
@@ -2024,6 +1980,22 @@ func loadFromEnv(fileEnv envSource) (Config, error) {
 	if cfg.PresenceLastSeenDrainTimeout <= 0 || cfg.PresenceLastSeenDrainTimeout > time.Minute {
 		return Config{}, fmt.Errorf("TELESRV_PRESENCE_LAST_SEEN_DRAIN_TIMEOUT must be greater than zero and at most 1m")
 	}
+	cfg.Promotion = domain.Promotion{
+		AdChannelID:  int64(envIntOr("TELESRV_AD_CHANNEL_ID", 0)),
+		AdTitle:      strings.TrimSpace(envAllowEmptyOr("TELESRV_AD_TITLE", "")),
+		AdText:       strings.TrimSpace(envAllowEmptyOr("TELESRV_AD_TEXT", "")),
+		AdURL:        strings.TrimSpace(envAllowEmptyOr("TELESRV_AD_URL", "")),
+		PSAChannelID: int64(envIntOr("TELESRV_PSA_CHANNEL_ID", 0)),
+		PSAText:      strings.TrimSpace(envAllowEmptyOr("TELESRV_PSA_TEXT", "")),
+	}
+	// Optional advertising must never prevent the control panel from starting.
+	if err := cfg.Promotion.Validate(); err != nil {
+		cfg.Promotion.AdChannelID = 0
+		if cfg.Promotion.Validate() != nil {
+			cfg.Promotion.PSAChannelID = 0
+		}
+	}
+	cfg.Promotion.Ads, _ = domain.ParseAdCampaigns(envAllowEmptyOr("TELESRV_AD_CAMPAIGNS", ""))
 	cfg.UnknownEnvKeys = unknownEnvKeys(fileEnv)
 	return cfg, nil
 }
@@ -2274,37 +2246,6 @@ func validateMapTileConfig(cfg Config) error {
 		if err := maptiles.ValidateURLTemplate(cfg.MapTilePublicURL); err != nil {
 			return fmt.Errorf("TELESRV_MAP_TILE_PUBLIC_URL: %w", err)
 		}
-	}
-	return nil
-}
-
-// validateVenueSearchConfig checks the @geo venue search settings; they are
-// only read when TELESRV_VENUE_SEARCH_ENABLED is on.
-func validateVenueSearchConfig(cfg Config) error {
-	if !cfg.VenueSearchEnabled {
-		return nil
-	}
-	if err := venuesearch.ValidateEndpoint(cfg.VenueSearchOverpassURL); err != nil {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_OVERPASS_URL: %w", err)
-	}
-	if err := venuesearch.ValidateEndpoint(cfg.VenueSearchPhotonURL); err != nil {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_PHOTON_URL: %w", err)
-	}
-	if cfg.VenueSearchTimeout < time.Second || cfg.VenueSearchTimeout > time.Minute {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_TIMEOUT must be between 1s and 1m, got %s", cfg.VenueSearchTimeout)
-	}
-	if cfg.VenueSearchRadiusMeters < venuesearch.MinRadiusMeters || cfg.VenueSearchRadiusMeters > venuesearch.MaxRadiusMeters {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_RADIUS_METERS must be between %d and %d, got %d",
-			venuesearch.MinRadiusMeters, venuesearch.MaxRadiusMeters, cfg.VenueSearchRadiusMeters)
-	}
-	if cfg.VenueSearchCacheTTL < time.Minute {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_CACHE_TTL must be at least 1m, got %s", cfg.VenueSearchCacheTTL)
-	}
-	if cfg.VenueSearchUpstreamRatePerMin < 1 {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_UPSTREAM_RATE_PER_MIN must be at least 1, got %d", cfg.VenueSearchUpstreamRatePerMin)
-	}
-	if cfg.VenueSearchUserRatePerMin < 0 {
-		return fmt.Errorf("TELESRV_VENUE_SEARCH_USER_RATE_PER_MIN must not be negative (0 = unlimited), got %d", cfg.VenueSearchUserRatePerMin)
 	}
 	return nil
 }
@@ -2603,11 +2544,6 @@ func validateLoginEmailConfig(cfg Config) error {
 		for _, prefix := range cfg.EmailSignupPhonePrefixes {
 			if !isDigitsOnly(prefix) || len(prefix) < 1 || len(prefix) > domain.MaxEmailSignupPhonePrefixLen {
 				return fmt.Errorf("TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES entry %q must be 1-%d digits", prefix, domain.MaxEmailSignupPhonePrefixLen)
-			}
-			// No country code starts with 0: the one such prefix is the
-			// anonymous +0 range itself (domain.AnonymousPhonePrefix).
-			if strings.HasPrefix(prefix, "0") && prefix != domain.AnonymousPhonePrefix {
-				return fmt.Errorf("TELESRV_EMAIL_SIGNUP_PHONE_PREFIXES entry %q: a prefix starting with 0 must be exactly %q (the anonymous +0 range)", prefix, domain.AnonymousPhonePrefix)
 			}
 		}
 	}
@@ -3263,16 +3199,8 @@ func validateASRConfig(cfg Config) error {
 	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("TELESRV_ASR_URL must be an absolute http(s) URL without userinfo")
 	}
-	return nil
-}
-
-func validateSpeechModelsConfig(cfg Config) error {
-	if cfg.SpeechModelsBaseURL == "" {
-		return nil
-	}
-	u, err := url.Parse(cfg.SpeechModelsBaseURL)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
-		return fmt.Errorf("TELESRV_SPEECH_MODELS_BASE_URL must be an absolute http(s) URL without userinfo, query or fragment")
+	if cfg.ASRKey != "" && (cfg.ASRModel == "" || u.Scheme != "https" && !net.ParseIP(u.Hostname()).IsLoopback() && u.Hostname() != "localhost") {
+		return fmt.Errorf("ASR API keys require a model and HTTPS or loopback URL")
 	}
 	return nil
 }

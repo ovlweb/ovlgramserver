@@ -86,10 +86,10 @@ const tdesktopClient = "tdesktop"
 //
 // WebK directly calls Array.some on fragment_prefixes while rendering user profiles,
 // so this compatibility key must always remain an array, even when it is empty.
-const tdesktopDefaultAppConfigBase = `{"chat_read_mark_expire_period":604800,"chat_read_mark_size_threshold":50,"pm_read_date_expire_period":604800,"story_viewers_expire_period":86400,"autoarchive_setting_available":false,"quote_length_max":1024,"telegram_antispam_group_size_min":1000000000,"telegram_antispam_user_id":"5434988373","fragment_prefixes":["888"],"forum_upgrade_participants_min":2,"reactions_default":{"_":"reactionEmoji","emoticon":"👍"},"reactions_uniq_max":11,"reactions_user_max_default":1,"reactions_user_max_premium":3,"reactions_in_chat_max":3,"boosts_channel_level_max":100,"rich_message_posting":"enabled","ephemeral_welcome_messages_max":5,"upload_markup_video":true,"emojies_send_dice":["🎲","🎯","🏀","⚽","⚽️","🎳","🎰"],"premium_purchase_blocked":false,"stars_purchase_blocked":false,"stargifts_blocked":false,"stargifts_pinned_to_top_limit":6,"giveaway_gifts_purchase_available":true,"giveaway_boosts_per_premium":4,"giveaway_countries_max":10,"giveaway_add_peers_max":10,"giveaway_period_max":604800,"stories_stealth_future_period":1500,"stories_stealth_past_period":300,"stories_stealth_cooldown_period":10800,"quick_replies_limit":100,"quick_reply_messages_limit":20,"business_chat_links_limit":100,"dialog_filters_enabled":true,"chatlist_update_period":3600,"chatlist_invites_limit_default":3,"chatlist_invites_limit_premium":20,"chatlists_joined_limit_default":2,"chatlists_joined_limit_premium":20,"about_length_limit_default":70,"about_length_limit_premium":140,"bot_verification_description_length_limit":128,"caption_length_limit_default":1024,"caption_length_limit_premium":4096,"channels_limit_default":500,"channels_limit_premium":1000,"channels_public_limit_default":5,"channels_public_limit_premium":20,"dialog_filters_limit_default":10,"dialog_filters_limit_premium":30,"dialog_filters_chats_limit_default":100,"dialog_filters_chats_limit_premium":200,"dialogs_pinned_limit_default":5,"dialogs_pinned_limit_premium":10,"dialogs_folder_pinned_limit_default":100,"dialogs_folder_pinned_limit_premium":200,"saved_dialogs_pinned_limit_default":5,"saved_dialogs_pinned_limit_premium":100,"saved_gifs_limit_default":200,"saved_gifs_limit_premium":400,"stickers_faved_limit_default":5,"stickers_faved_limit_premium":10,"recommended_channels_limit_default":10,"recommended_channels_limit_premium":100,"aicompose_tone_examples_num":3,"aicompose_tone_title_length_max":12,"aicompose_tone_prompt_length_max":1024,"aicompose_tone_saved_limit_default":5,"aicompose_tone_saved_limit_premium":20,"upload_max_fileparts_default":512,"upload_max_fileparts_premium":2048,"settings_display_passkeys":true,"can_edit_factcheck":true,"factcheck_length_limit":1024,"gift_text_length_max":128,"stars_paid_reaction_amount_max":10000,"stars_paid_post_amount_max":25000,"stars_subscription_amount_max":10000,"starref_program_allowed":true,"starref_connect_allowed":true,"starref_min_commission_permille":1,"starref_max_commission_permille":900,"starref_start_param_prefixes":["_tgr_"],"wallet_available":false,"premium_bot_username":"premiumbot","gif_search_username":"gif","gif_search_emojies":["👍","🤔","😍","😡","🥳","😂","😮","🙄","😎","👎"],"stories_venue_search_username":"geo"`
+const tdesktopDefaultAppConfigBase = `{"chat_read_mark_expire_period":604800,"chat_read_mark_size_threshold":50,"pm_read_date_expire_period":604800,"story_viewers_expire_period":86400,"autoarchive_setting_available":false,"quote_length_max":1024,"telegram_antispam_group_size_min":200,"telegram_antispam_user_id":"5434988373","fragment_prefixes":["888"],"forum_upgrade_participants_min":2,"reactions_default":{"_":"reactionEmoji","emoticon":"👍"},"reactions_uniq_max":11,"reactions_user_max_default":1,"reactions_user_max_premium":3,"reactions_in_chat_max":3,"boosts_channel_level_max":100,"rich_message_posting":"enabled","ephemeral_welcome_messages_max":5,"upload_markup_video":true,"emojies_send_dice":["🎲","🎯","🏀","⚽","⚽️","🎳","🎰"],"premium_purchase_blocked":false,"stars_purchase_blocked":false,"stargifts_blocked":false,"stargifts_pinned_to_top_limit":6,"giveaway_gifts_purchase_available":true,"giveaway_boosts_per_premium":5,"giveaway_countries_max":10,"giveaway_add_peers_max":10,"giveaway_period_max":604800,"stories_stealth_future_period":1500,"stories_stealth_past_period":300,"stories_stealth_cooldown_period":10800,"quick_replies_limit":100,"quick_reply_messages_limit":20,"business_chat_links_limit":100,"dialog_filters_enabled":true,"chatlist_update_period":3600,"chatlist_invites_limit_default":3,"chatlist_invites_limit_premium":20,"chatlists_joined_limit_default":2,"chatlists_joined_limit_premium":20,"about_length_limit_default":70,"about_length_limit_premium":140,"bot_verification_description_length_limit":128,"caption_length_limit_default":1024,"caption_length_limit_premium":4096,"channels_limit_default":500,"channels_limit_premium":1000,"channels_public_limit_default":5,"channels_public_limit_premium":20,"dialog_filters_limit_default":10,"dialog_filters_limit_premium":30,"dialog_filters_chats_limit_default":100,"dialog_filters_chats_limit_premium":200,"dialogs_pinned_limit_default":5,"dialogs_pinned_limit_premium":10,"dialogs_folder_pinned_limit_default":100,"dialogs_folder_pinned_limit_premium":200,"saved_dialogs_pinned_limit_default":5,"saved_dialogs_pinned_limit_premium":100,"saved_gifs_limit_default":200,"saved_gifs_limit_premium":400,"stickers_faved_limit_default":5,"stickers_faved_limit_premium":10,"recommended_channels_limit_default":10,"recommended_channels_limit_premium":100,"aicompose_tone_examples_num":3,"aicompose_tone_title_length_max":12,"aicompose_tone_prompt_length_max":1024,"aicompose_tone_saved_limit_default":5,"aicompose_tone_saved_limit_premium":20,"upload_max_fileparts_default":512,"upload_max_fileparts_premium":2048,"settings_display_passkeys":true,"can_edit_factcheck":false,"factcheck_length_limit":1024,"gift_text_length_max":128,"stars_paid_reaction_amount_max":10000,"stars_paid_post_amount_max":25000,"stars_subscription_amount_max":10000,"starref_program_allowed":true,"starref_connect_allowed":true,"starref_min_commission_permille":1,"starref_max_commission_permille":900,"starref_start_param_prefixes":["_tgr_"],"gif_search_username":"gif","gif_search_emojies":["👍","🤔","😍","😡","🥳","😂","😮","🙄","😎","👎"]`
 const tdesktopNoForwardsAppConfig = `,"no_forwards_request_expire_period":86400`
 
-const defaultAppConfigHash = 41 // 默认 app config 内容变更时必须递增，否则缓存端只会收到 notModified。
+const defaultAppConfigHash = 42 // 默认 app config 内容变更时必须递增，否则缓存端只会收到 notModified。
 
 // Service 提供客户端启动配置与国家区号目录。
 //
@@ -101,6 +101,7 @@ type Service struct {
 	appConfigs               store.AppConfigStore
 	countries                store.CountryStore
 	accountFreeze            AccountFreezeProvider
+	walletCardCollections    func(context.Context) ([]string, error)
 	accountUsers             AccountUserProvider
 	mapboxToken              string
 	emailSignupEnable        bool
@@ -115,7 +116,6 @@ type Service struct {
 	premiumPromoHide         []string
 	premiumPromoSet          bool
 	translationsAvailable    bool
-	termsURLs                TermsURLs
 	starRefDisabled          bool // wave4-misc: TELESRV_STARREF_ENABLED=false
 
 	appConfigOnce  sync.Once
@@ -139,16 +139,16 @@ func WithAccountFreezeProvider(provider AccountFreezeProvider) Option {
 	}
 }
 
-// AccountEmailKey is the per-account app config key carrying the email an
-// email-signup account signed up with, for clients that show it next to the
-// phone number (the web client's own-profile email row).
-const AccountEmailKey = "owpengram_login_email"
+func WithWalletCardCollections(collections func(context.Context) ([]string, error)) Option {
+	return func(s *Service) {
+		s.walletCardCollections = collections
+	}
+}
 
-// legacyAccountEmailKey is what the server used to send. Android, desktop and
-// iOS builds up to O11 show that value in place of the account's own phone
-// number; the owner wants the number shown, so it is never sent again (and is
-// stripped from the base config like the other per-account keys).
-const legacyAccountEmailKey = "owpengram_account_email"
+// AccountEmailKey is the per-account app config key carrying the email an
+// email-signup account signed up with. Such an account's phone is a random
+// display number, so OwpenGram clients show this email in its place.
+const AccountEmailKey = "owpengram_account_email"
 
 // AccountUserProvider looks up the requesting account for per-account app
 // config values.
@@ -185,34 +185,6 @@ func WithMapTiles(tileURL, attribution string) Option {
 	return func(s *Service) {
 		s.mapTileURL = strings.TrimSpace(tileURL)
 		s.mapAttribution = strings.TrimSpace(attribution)
-	}
-}
-
-// App config keys with the absolute URLs of this server's own terms pages
-// (internal/terms): the general Terms of Service, the Stars terms and the
-// Premium terms. All three are absent when the server does not serve them.
-const (
-	TOSURLKey        = "tos_url"
-	StarsTOSURLKey   = "stars_tos_url"
-	PremiumTOSURLKey = "premium_tos_url"
-)
-
-// TermsURLs are the terms page URLs advertised in the app config.
-type TermsURLs struct {
-	TOS     string
-	Stars   string
-	Premium string
-}
-
-// WithTermsURLs sets tos_url / stars_tos_url / premium_tos_url. An empty
-// TOS leaves all three keys out.
-func WithTermsURLs(urls TermsURLs) Option {
-	return func(s *Service) {
-		s.termsURLs = TermsURLs{
-			TOS:     strings.TrimSpace(urls.TOS),
-			Stars:   strings.TrimSpace(urls.Stars),
-			Premium: strings.TrimSpace(urls.Premium),
-		}
 	}
 }
 
@@ -333,8 +305,9 @@ func WithEmailSignupPhonePrefixes(prefixes []string) Option {
 // NewService 创建 help 服务。
 func NewService(appConfigs store.AppConfigStore, countries store.CountryStore, opts ...Option) *Service {
 	s := &Service{
-		appConfigs: appConfigs,
-		countries:  countries,
+		appConfigs:    appConfigs,
+		countries:     countries,
+		walletEnabled: true,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -352,6 +325,7 @@ func defaultAppConfig(mapboxToken string, emailSignupEnable bool, emailSignupPho
 func defaultAppConfigJSON(mapboxToken string, emailSignupEnable bool, emailSignupPhonePrefixes []string) []byte {
 	androidInvoiceBilling := `,"premium_playmarket_direct_currency_list":` + compatandroid.DirectInvoiceCurrenciesJSON()
 	base := tdesktopDefaultAppConfigBase + tdesktopNoForwardsAppConfig + premiumGatingAppConfig + suggestedPostAppConfig + androidInvoiceBilling + `,"premium_promo_order":` + premiumPromoOrderJSON(premiumtext.DefaultPromoHide)
+	base += `,"wallet_available":true,"news_feed":"disabled","premium_bot_username":` + strconv.Quote(domain.PremiumBotUser().Username)
 	if emailSignupEnable {
 		base += `,"email_signup_enabled":true`
 		if len(emailSignupPhonePrefixes) > 0 {
@@ -385,11 +359,8 @@ func defaultAppConfigHashFor(mapboxToken string, emailSignupEnable bool, emailSi
 	return h + 1 + int(crc32.ChecksumIEEE([]byte(mapboxToken))&0x3fffffff)
 }
 
-// GetAppConfig returns the cached global app config plus an authenticated,
-// per-account freeze overlay. Only active freezes add account fields; an
-// inactive account receives the field-free base config. The overlay owns its
-// own deterministic hash so a FROZEN_METHOD_INVALID-triggered refresh and a
-// later unfreeze can never be answered notModified against the other state.
+// GetAppConfig adds current wallet collections and per-account freeze fields
+// to the cached base config. The resulting hash changes when either changes.
 func (s *Service) GetAppConfig(ctx context.Context, userID int64, hash int) (domain.AppConfig, bool, error) {
 	cfg := s.loadAppConfig(ctx)
 	var err error
@@ -405,8 +376,33 @@ func (s *Service) accountAppConfig(ctx context.Context, userID int64, base domai
 	if err := json.Unmarshal(base.JSON, &values); err != nil {
 		return domain.AppConfig{}, fmt.Errorf("decode base app config: %w", err)
 	}
-	changed := false
-	for _, key := range []string{"freeze_since_date", "freeze_until_date", "freeze_appeal_url", AccountEmailKey, legacyAccountEmailKey} {
+	allowed := false
+	if s != nil && userID > 0 {
+		if p, ok := s.accountUsers.(interface {
+			FactChecker(context.Context, int64) (bool, error)
+		}); ok {
+			var err error
+			allowed, err = p.FactChecker(ctx, userID)
+			if err != nil {
+				return domain.AppConfig{}, err
+			}
+		}
+	}
+	flag, _ := json.Marshal(allowed)
+	changed := string(values["can_edit_factcheck"]) != string(flag)
+	values["can_edit_factcheck"] = flag
+	if s != nil && s.walletEnabled && s.walletCardCollections != nil {
+		collections, err := s.walletCardCollections(ctx)
+		if err != nil {
+			return domain.AppConfig{}, fmt.Errorf("load wallet card gift collections: %w", err)
+		}
+		values["wallet_card_bg_gifts"], err = json.Marshal(collections)
+		if err != nil {
+			return domain.AppConfig{}, fmt.Errorf("encode wallet card gift collections: %w", err)
+		}
+		changed = true
+	}
+	for _, key := range []string{"freeze_since_date", "freeze_until_date", "freeze_appeal_url", AccountEmailKey} {
 		if _, exists := values[key]; exists {
 			delete(values, key)
 			changed = true
@@ -474,6 +470,9 @@ func withClientFeatures(cfg domain.AppConfig, newsEnabled, walletEnabled bool) d
 	if walletEnabled {
 		wallet = "true"
 		hash += 3000017
+		values["ton_stargift_resale_amount_min"] = json.RawMessage("10000000")
+		values["ton_stargift_resale_amount_max"] = json.RawMessage("10000000000000")
+		values["ton_stargift_resale_commission_permille"] = json.RawMessage("1000")
 	}
 	values["news_feed"] = json.RawMessage(news)
 	values["wallet_available"] = json.RawMessage(wallet)
@@ -582,37 +581,6 @@ func withTranslations(cfg domain.AppConfig, available bool) domain.AppConfig {
 	return domain.AppConfig{Client: cfg.Client, Hash: hash, JSON: bytes.TrimRight(body.Bytes(), "\n")}
 }
 
-// withTermsURLs adds the terms page URLs on top of the code default or an
-// operator's DB row. The hash moves by an offset derived from the URLs, so
-// cached clients refetch when they appear or change.
-func withTermsURLs(cfg domain.AppConfig, urls TermsURLs) domain.AppConfig {
-	if urls.TOS == "" {
-		return cfg
-	}
-	values := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(cfg.JSON, &values); err != nil {
-		return cfg
-	}
-	for key, value := range map[string]string{TOSURLKey: urls.TOS, StarsTOSURLKey: urls.Stars, PremiumTOSURLKey: urls.Premium} {
-		if value == "" {
-			continue
-		}
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return cfg
-		}
-		values[key] = encoded
-	}
-	var body bytes.Buffer
-	enc := json.NewEncoder(&body)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(values); err != nil {
-		return cfg
-	}
-	hash := cfg.Hash + 7000003 + int(crc32.ChecksumIEEE([]byte(urls.TOS+"\x00"+urls.Stars+"\x00"+urls.Premium))&0x3fffff)
-	return domain.AppConfig{Client: cfg.Client, Hash: hash, JSON: bytes.TrimRight(body.Bytes(), "\n")}
-}
-
 func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	if s == nil {
 		return withPremiumLimits(withClientFeatures(defaultAppConfig("", false, nil), false, false), domain.CurrentPremiumLimits())
@@ -621,7 +589,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 	limits := s.advertisedPremiumLimits()
 	s.appConfigOnce.Do(func() {
 		if s.appConfigs == nil {
-			s.appConfigCache = withStarRefDisabled(withTermsURLs(withTranslations(withPremiumPromoOrder(withPremiumGating(withMapTiles(withPremiumLimits(withClientFeatures(defaultCfg, s.newsEnabled, s.walletEnabled), limits), s.mapTileURL, s.mapAttribution), s.premiumGating), s.promoHide()), s.translationsAvailable), s.termsURLs), s.starRefDisabled) // wave4-misc
+			s.appConfigCache = withStarRefDisabled(withTranslations(withPremiumPromoOrder(withPremiumGating(withMapTiles(withPremiumLimits(withClientFeatures(defaultCfg, s.newsEnabled, s.walletEnabled), limits), s.mapTileURL, s.mapAttribution), s.premiumGating), s.promoHide()), s.translationsAvailable), s.starRefDisabled) // wave4-misc
 			return
 		}
 		cfg, found, err := s.appConfigs.GetAppConfig(ctx, tdesktopClient)
@@ -631,7 +599,7 @@ func (s *Service) loadAppConfig(ctx context.Context) domain.AppConfig {
 		if err != nil || !found || cfg.Hash < defaultAppConfigHash {
 			cfg = defaultCfg
 		}
-		s.appConfigCache = withStarRefDisabled(withTermsURLs(withTranslations(withPremiumPromoOrder(withPremiumGating(withMapTiles(withPremiumLimits(withClientFeatures(cfg, s.newsEnabled, s.walletEnabled), limits), s.mapTileURL, s.mapAttribution), s.premiumGating), s.promoHide()), s.translationsAvailable), s.termsURLs), s.starRefDisabled) // wave4-misc
+		s.appConfigCache = withStarRefDisabled(withTranslations(withPremiumPromoOrder(withPremiumGating(withMapTiles(withPremiumLimits(withClientFeatures(cfg, s.newsEnabled, s.walletEnabled), limits), s.mapTileURL, s.mapAttribution), s.premiumGating), s.promoHide()), s.translationsAvailable), s.starRefDisabled) // wave4-misc
 	})
 	return s.appConfigCache
 }

@@ -53,6 +53,12 @@ func (r *Router) onPhoneEditGroupCallParticipant(ctx context.Context, req *tg.Ph
 // rejoin 风暴风险；幂等重放也回成功空 Updates 而非 GROUPCALL_NOT_MODIFIED）。
 func (r *Router) editSelfParticipant(ctx context.Context, scope *groupCallScope, req *tg.PhoneEditGroupCallParticipantRequest, self domain.GroupCallParticipant) (tg.UpdatesClass, error) {
 	update := domain.GroupCallParticipantUpdate{Now: int(r.clock.Now().Unix())}
+	if scope.call.LiveStory() && !scope.canManage() {
+		if muted, ok := req.GetMuted(); ok && !muted {
+			return nil, groupCallForbiddenErr()
+		}
+		return tgEmptyUpdates(update.Now), nil
+	}
 	if raise, ok := req.GetRaiseHand(); ok {
 		if raise {
 			rating, err := r.deps.GroupCalls.NextRaiseHandRating(ctx, scope.call.ID)
@@ -127,6 +133,9 @@ func (r *Router) editSelfParticipant(ctx context.Context, scope *groupCallScope,
 
 // adminEditParticipant 处理 admin→他人（禁言/允许发言/全局音量/放下举手）。
 func (r *Router) adminEditParticipant(ctx context.Context, scope *groupCallScope, req *tg.PhoneEditGroupCallParticipantRequest, target domain.GroupCallParticipant) (tg.UpdatesClass, error) {
+	if scope.call.LiveStory() {
+		return nil, groupCallForbiddenErr()
+	}
 	update := domain.GroupCallParticipantUpdate{Now: int(r.clock.Now().Unix())}
 	if muted, ok := req.GetMuted(); ok {
 		mutedByAdmin := muted
@@ -247,6 +256,9 @@ func (r *Router) onPhoneToggleGroupCallSettings(ctx context.Context, req *tg.Pho
 	if !scope.canManage() {
 		return nil, tgerr400("CHAT_ADMIN_REQUIRED")
 	}
+	if scope.call.LiveStory() {
+		return r.toggleLiveStoryComments(ctx, scope, req)
+	}
 	joinMuted, ok := req.GetJoinMuted()
 	if !ok {
 		// reset_invite_hash / messages_enabled 等范围外开关：无变化语义。
@@ -276,7 +288,7 @@ func (r *Router) onPhoneInviteToGroupCall(ctx context.Context, req *tg.PhoneInvi
 	if err != nil {
 		return nil, err
 	}
-	if scope.call.Conference() {
+	if scope.call.Conference() || scope.call.LiveStory() {
 		return nil, notImplementedErr()
 	}
 	if len(req.Users) == 0 || len(req.Users) > maxInviteToGroupCallUsers {

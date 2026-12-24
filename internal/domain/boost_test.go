@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestPremiumBoostStatusDefaultPolicyIsBoundedLinear(t *testing.T) {
+func TestPremiumBoostStatusDefaultPolicyIsSingleBoostUnlocksMax(t *testing.T) {
 	peer := Peer{Type: PeerTypeChannel, ID: 100}
 
 	empty := PremiumBoostStatusForCount(peer, 0, nil)
@@ -14,17 +14,17 @@ func TestPremiumBoostStatusDefaultPolicyIsBoundedLinear(t *testing.T) {
 	}
 
 	one := PremiumBoostStatusForCount(peer, 1, nil)
-	if one.Level != 1 || one.CurrentLevelBoosts != 1 || one.Boosts != 1 || one.NextLevelBoosts != 2 || !one.HasNextLevelBoosts {
-		t.Fatalf("one boost status = %+v, want level 1 next 2", one)
+	if one.Level != MaxDefaultPremiumBoostLevel || one.CurrentLevelBoosts != 1 || one.Boosts != 1 || one.NextLevelBoosts != 0 || one.HasNextLevelBoosts {
+		t.Fatalf("one boost status = %+v, want max level", one)
 	}
 
 	max := PremiumBoostStatusForCount(peer, MaxDefaultPremiumBoostLevel, nil)
-	if max.Level != MaxDefaultPremiumBoostLevel || max.CurrentLevelBoosts != MaxDefaultPremiumBoostLevel || max.HasNextLevelBoosts {
+	if max.Level != MaxDefaultPremiumBoostLevel || max.CurrentLevelBoosts != 1 || max.HasNextLevelBoosts {
 		t.Fatalf("max status = %+v, want capped max level without next", max)
 	}
 
 	over := PremiumBoostStatusForCount(peer, MaxDefaultPremiumBoostLevel+50, nil)
-	if over.Level != MaxDefaultPremiumBoostLevel || over.CurrentLevelBoosts != MaxDefaultPremiumBoostLevel || over.HasNextLevelBoosts {
+	if over.Level != MaxDefaultPremiumBoostLevel || over.CurrentLevelBoosts != 1 || over.HasNextLevelBoosts {
 		t.Fatalf("over max status = %+v, want capped max level without next", over)
 	}
 }

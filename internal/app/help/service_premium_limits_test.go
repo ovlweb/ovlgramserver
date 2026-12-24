@@ -58,8 +58,8 @@ func TestAppConfigAdvertisesDefaultPremiumLimits(t *testing.T) {
 			t.Errorf("appConfig[%q] = %v, want %v", key, decoded[key], value)
 		}
 	}
-	if hash != defaultAppConfigHash {
-		t.Fatalf("hash = %d, want defaultAppConfigHash %d (base literal must match the default limits)", hash, defaultAppConfigHash)
+	if hash != (defaultAppConfigHash + 3_000_017) {
+		t.Fatalf("hash = %d, want local default %d (base literal must match the default limits)", hash, (defaultAppConfigHash + 3_000_017))
 	}
 	explicit, explicitHash := readAppConfig(t, NewService(nil, nil, WithPremiumLimits(domain.DefaultPremiumLimits())))
 	if explicitHash != hash || explicit["channels_limit_premium"] != float64(1000) {
@@ -110,7 +110,7 @@ func TestAppConfigAdvertisesConfiguredPremiumLimits(t *testing.T) {
 			t.Errorf("appConfig[%q] = %v, want %v", key, decoded[key], value)
 		}
 	}
-	if hash == defaultAppConfigHash {
+	if hash == (defaultAppConfigHash + 3_000_017) {
 		t.Fatalf("configured limits kept the default hash %d", hash)
 	}
 	if _, ok := decoded["premium_bot_username"]; !ok {

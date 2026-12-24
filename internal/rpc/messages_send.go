@@ -1080,7 +1080,7 @@ func (r *Router) usersForMessageUpdatesWithPreloaded(ctx context.Context, ownerU
 	}
 	missing := make([]int64, 0, len(ids))
 	for _, id := range ids {
-		if isSystemUserID(id) {
+		if id == domain.OfficialSystemUserID {
 			continue
 		}
 		if _, ok := loaded[id]; !ok {
@@ -1096,19 +1096,17 @@ func (r *Router) usersForMessageUpdatesWithPreloaded(ctx context.Context, ownerU
 	}
 	users := make([]tg.UserClass, 0, len(ids))
 	for _, id := range ids {
-		switch {
-		case isSystemUserID(id):
-			if u, ok := domain.SystemUserByID(id); ok {
-				users = append(users, r.tgUser(u))
-			}
-		case id == ownerUserID:
-			if user, ok := loaded[id]; ok {
-				users = append(users, r.tgSelfUser(user))
-			}
-		default:
-			if user, ok := loaded[id]; ok {
-				users = append(users, r.tgUser(user))
-			}
+		user, ok := loaded[id]
+		if id == domain.OfficialSystemUserID || (!ok && r.deps.Users == nil) {
+			user, ok = domain.SystemUserByID(id)
+		}
+		if !ok {
+			continue
+		}
+		if id == ownerUserID && id != domain.OfficialSystemUserID {
+			users = append(users, r.tgSelfUser(user))
+		} else {
+			users = append(users, r.tgUser(user))
 		}
 	}
 	r.applyUsernamesToPeerObjects(ctx, users, nil)

@@ -65,6 +65,8 @@
     text: '<path d="M5 6h14M5 11h14M5 16h9"/>',
     folder: '<path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
     sparkle: '<path d="M12 3.5l1.8 5 5 1.8-5 1.8-1.8 5-1.8-5-5-1.8 5-1.8z"/><path d="M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
+    sticker: '<path d="M3 9a6 6 0 0 1 6-6h6a6 6 0 0 1 6 6v4c0 1.6-.6 2.4-1.5 3.4l-3.1 3.1c-1 1-2 1.5-3.4 1.5H9a6 6 0 0 1-6-6Z"/><path d="M13.5 21v-3.5a4 4 0 0 1 4-4H21M8.5 9v.8m6-0.8v.8m-6.7 3a4 4 0 0 0 4.6 1.6"/>',
+    photo: '<rect x="3" y="4" width="18" height="16" rx="4"/><circle cx="9" cy="9.5" r="1.6"/><path d="m4 18 4-4 2.5 2.5 5.5-6 5 5"/>',
     robot: '<rect x="5" y="8" width="14" height="11" rx="3.5"/><path d="M12 8V4.5M12 4.5h.01M9.3 13h.01M14.7 13h.01M9.5 16.2h5M3 12.5v3M21 12.5v3"/>',
     tag: '<path d="M3.5 12.5v-8a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8" cy="8" r="1.5"/>',
     mic: '<rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
@@ -159,6 +161,12 @@
     wrap.input = input;
     return wrap;
   }
+  function labeled(field, text) {
+    field.classList.add('labeled');
+    field.prepend(h('span',{class:'field-heading',text:text}));
+    field.input.setAttribute('aria-label',text);
+    return field;
+  }
   function toast(text) {
     var t = h('div', { class: 'toast', role: 'status', text: text });
     doc.body.appendChild(t);
@@ -198,6 +206,7 @@
     if (!top) return;
     hideMainButton();
     root.textContent = '';
+    root.classList.remove('studio-screen','hosting-editor','edit-profile','sticker-editor','has-art');
     if (stack.length > 1) app.BackButton.show(); else app.BackButton.hide();
     top.screen(root, top.args || {});
     window.scrollTo(0, 0);
@@ -245,10 +254,10 @@
       return d.toISOString().slice(0, 10);
     }
   }
-  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  function plural(n, one, many) { return n + ' ' + window.translateUI(n === 1 ? one : many); }
 
   window.UI = {
-    h: h, append: append, icon: icon, avatar: avatar, row: row, list: list, sectionTitle: sectionTitle,
+    h: h, labeled: labeled, append: append, icon: icon, avatar: avatar, row: row, list: list, sectionTitle: sectionTitle,
     note: note, hero: hero, switchControl: switchControl, field: field, toast: toast, spinner: spinner,
     errorState: errorState, mainButton: mainButton, hideMainButton: hideMainButton, busy: busy,
     push: push, pop: pop, replace: replace, reset: reset, start: start, load: load, render: render,

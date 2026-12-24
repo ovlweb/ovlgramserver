@@ -8,6 +8,35 @@ import (
 	"time"
 )
 
+func TestOverviewSnapshotDoesNotWaitForStorage(t *testing.T) {
+	release := make(chan struct{})
+	cache := newSWRCache("storage", time.Minute, func(context.Context) (int, error) {
+		<-release
+		return 42, nil
+	})
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := cache.snapshot()
+		done <- ok
+	}()
+	select {
+	case loaded := <-done:
+		close(release)
+		if loaded {
+			t.Fatal("cold cache returned a value")
+		}
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("snapshot waited for storage")
+	}
+	if _, err := cache.Get(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if value, ok := cache.snapshot(); !ok || value != 42 {
+		t.Fatal("missing refreshed value")
+	}
+}
+
 func TestSWRCacheServesStaleAndRefreshesInBackground(t *testing.T) {
 	var calls atomic.Int32
 	release := make(chan struct{})

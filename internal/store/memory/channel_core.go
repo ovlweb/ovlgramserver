@@ -122,6 +122,12 @@ func (s *ChannelStore) GetChannel(_ context.Context, viewerUserID, channelID int
 			exportedInvite = &invite
 		}
 	}
+	for _, slot := range s.boostSlots {
+		if slot.Peer == (domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}) && slot.Assigned(int(time.Now().Unix())) {
+			channel.Boosted = true
+			break
+		}
+	}
 	view := domain.ChannelView{
 		Channel:           cloneChannel(channel),
 		Self:              member,
@@ -255,7 +261,7 @@ func (s *ChannelStore) GetChannelByID(_ context.Context, channelID int64) (domai
 	defer s.mu.RUnlock()
 	channel, ok := s.channels[channelID]
 	if !ok || channel.Deleted {
-		return domain.Channel{}, missingChannelErr(channel, ok)
+		return domain.Channel{}, domain.ErrChannelInvalid
 	}
 	return cloneChannel(channel), nil
 }

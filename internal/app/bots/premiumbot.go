@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"telesrv/internal/clienttext"
 	"time"
 
 	"telesrv/internal/branding"
@@ -75,12 +76,12 @@ func (s *Service) NotifyStarsGrantWithheld(ctx context.Context, userID int64) {
 // unrecognised text open the main menu, and the slash commands open the
 // matching menu page as a new message. /premium keeps posting the invoices
 // directly.
-func (s *Service) respondAsPremium(userID int64, msg domain.Message) {
+func (s *Service) respondAsPremium(userID int64, msg domain.Message, sessions ...domain.ClientSessionMetadata) {
 	mu := s.serviceBotReplyLock(domain.PremiumBotUserID, userID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(clienttext.With(context.Background(), sessions...), 30*time.Second)
 	defer cancel()
 
 	reply := func(r botReply) { s.sendServiceBotReply(ctx, domain.PremiumBotUserID, userID, r) }
@@ -100,6 +101,22 @@ func (s *Service) respondAsPremium(userID int64, msg domain.Message) {
 	// Any command leaves the "send me a username" step.
 	leftFind := s.clearPremiumState(ctx, userID)
 	switch cmd {
+	case "botname":
+		fields := strings.Fields(msg.Body)
+		if len(fields) != 3 || s.users == nil {
+			reply(botReply{Text: "Use /botname @yourbot @newname"})
+			return
+		}
+		u, ok, e := s.users.ByUsername(ctx, strings.TrimPrefix(fields[1], "@"))
+		if !ok || e != nil || !u.Bot {
+			reply(botReply{Text: "Bot not found."})
+			return
+		}
+		reply(botReply{Text: s.BuyBotName(ctx, userID, u.ID, fields[2])})
+	case "number":
+		if s.sendNumberInvoice(ctx, userID) != nil {
+			reply(botReply{Text: "Number shop unavailable."})
+		}
 	case "cancel":
 		if leftFind && s.usernameSalesOpen() {
 			reply(s.premiumUsernamesPage())

@@ -449,3 +449,73 @@ func (f *fakeStars) GetBalance(_ context.Context, userID int64) (domain.StarsBal
 	defer f.mu.Unlock()
 	return domain.StarsBalance{UserID: userID, Balance: f.balance[userID]}, nil
 }
+
+func TestBotFatherAvatarOwner(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	owner := env.user("+771100", "Owner")
+	other := env.user("+771101", "Other")
+	bot, _, err := env.svc.CreateBot(ctx, owner.ID, "Photo Test", "studiopicturebot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	env.h.cfg.Avatar = func(ctx context.Context, id int64) string {
+		if calls == 1 && id == bot.ID {
+			return "data:image/jpeg;base64,YQ=="
+		}
+		return ""
+	}
+	env.h.cfg.SetAvatar = func(_ context.Context, id int64, data []byte) error {
+		calls++
+		if id != bot.ID || len(data) == 0 {
+			t.Error("wrong bot or image")
+		}
+		return nil
+	}
+	path := "/miniapps/api/botfather/bots/" + strconv.FormatInt(bot.ID, 10) + "/avatar"
+	for _, u := range []domain.User{other, owner} {
+		r := env.do("POST", path, env.launch(env.botFatherToken(), u.ID, env.now), "image")
+		if (u.ID == owner.ID) != (r.code == 200) {
+			t.Fatalf("code %d", r.code)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("avatar ownership")
+	}
+	launch := env.launch(env.botFatherToken(), owner.ID, env.now)
+	base := "/miniapps/api/botfather/bots"
+	result := env.do("GET", base, launch, nil)
+	if result.code != 200 || result.body["bots"].([]any)[0].(map[string]any)["photo"] == nil {
+		t.Fatal("bot list lost photo")
+	}
+	detail := env.do("GET", base+"/"+strconv.FormatInt(bot.ID, 10), launch, nil)
+	if detail.code != 200 || detail.body["bot"].(map[string]any)["photo"] == nil {
+		t.Fatal("details lost photo")
+	}
+}
+func TestStickersLaunch(t *testing.T) {
+	env := newTestEnv(t)
+	if _, e := env.svc.EnsureBuiltinWebAppSecret(context.Background(), domain.StickersBotUserID); e != nil {
+		t.Fatal(e)
+	}
+	env.h.cfg.Stickers = studioFixture{}
+	env.h.cfg.Tokens = env.svc
+	owner := env.user("+771109", "Sticker")
+	token, e := env.svc.BuiltinWebAppToken(context.Background(), domain.StickersBotUserID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, key := range []string{env.botFatherToken(), token} {
+		r := env.do("GET", "/miniapps/api/stickers/packs", env.launch(key, owner.ID, env.now), nil)
+		if (r.code == 200) != (key == token) {
+			t.Fatal("launch", r.code)
+		}
+	}
+}
+
+type studioFixture struct{ StickerStudio }
+
+func (studioFixture) ListCreatedStickerSets(context.Context, int64, int64, int) ([]domain.StickerSet, int, error) {
+	return []domain.StickerSet{}, 0, nil
+}

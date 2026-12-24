@@ -110,7 +110,7 @@ func (s *Service) SetBotUserMenuButton(ctx context.Context, botUserID, userID in
 	if userID <= 0 {
 		return domain.ErrBotMenuButtonInvalid
 	}
-	button, err := normalizeBotMenuButton(button)
+	button, err := s.normalizeBotMenuButton(botUserID, button)
 	if err != nil {
 		return err
 	}

@@ -204,6 +204,9 @@ func TestLoginRegisterFlow(t *testing.T) {
 		for _, item := range object.Value {
 			values[item.Key] = item.Value
 		}
+		if v, ok := values["wallet_available"].(*tg.JSONBool); !ok || !v.Value {
+			return fmt.Errorf("wallet disabled in app config")
+		}
 		for _, key := range []string{"freeze_since_date", "freeze_until_date", "freeze_appeal_url"} {
 			if _, ok := values[key]; ok {
 				return fmt.Errorf("help.getAppConfig unexpectedly included inactive freeze field %s", key)

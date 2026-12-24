@@ -276,6 +276,8 @@ func (r *Router) withStoryUpdatePeerObjectsForOutboxWithCache(ctx context.Contex
 		updates.Chats = appendUniqueTGChats(updates.Chats, tgChannels(viewerUserID, channels)...)
 	}
 	r.withBotProfileFlagsForUsers(ctx, updates.Users)
+	r.completeBotUsers(ctx, viewerUserID, updates.Users)
+	// The outbox overlays the username registry once across the entire claim.
 	r.applyStoryMaxIDsToPeerObjects(ctx, viewerUserID, updates.Users, updates.Chats)
 	r.applyBotVerificationIconsToPeerObjects(ctx, updates.Users, updates.Chats)
 	return updates
@@ -566,6 +568,8 @@ func appendUniqueTGChats(base []tg.ChatClass, extra ...tg.ChatClass) []tg.ChatCl
 // single-peer fields and fan-out builders use the corresponding narrow/preload
 // helpers instead.
 func (r *Router) applyPeerReadModels(ctx context.Context, viewerUserID int64, users []tg.UserClass, chats []tg.ChatClass) {
+	r.completeBotUsers(ctx, viewerUserID, users)
+	r.applyViewerMenuState(ctx, viewerUserID, users)
 	r.applyStoryMaxIDsToPeerObjects(ctx, viewerUserID, users, chats)
 	r.applyPeerIdentitiesToPeerObjects(ctx, users, chats)
 	r.applyNewsSubscriptionsToChats(ctx, viewerUserID, chats)
@@ -718,4 +722,51 @@ func tgRecentStory(in domain.RecentStory) (tg.RecentStory, bool) {
 		out.SetMaxID(in.MaxID)
 	}
 	return out, true
+}
+
+// A partial full User in a dialog or update replaces the client's cached bot.
+// Resolve missing identity fields in one viewer-scoped batch. Never turn a min
+// user, explicit photo removal, or tombstone into a full user.
+func (r *Router) completeBotUsers(ctx context.Context, viewer int64, users []tg.UserClass) {
+	if viewer == 0 || r.deps.Users == nil {
+		return
+	}
+	var ids []int64
+	var missing map[int64][]*tg.User
+	for _, item := range users {
+		u, ok := item.(*tg.User)
+		if !ok || u == nil || !u.Bot || u.Min || u.Deleted || u.ID == 0 {
+			continue
+		}
+		if u.Photo != nil && (u.Username != "" || len(u.Usernames) > 0) {
+			continue
+		}
+		if missing == nil {
+			missing = make(map[int64][]*tg.User)
+		}
+		if len(missing[u.ID]) == 0 {
+			ids = append(ids, u.ID)
+		}
+		missing[u.ID] = append(missing[u.ID], u)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	fresh, err := r.deps.Users.ByIDs(ctx, viewer, ids)
+	if err != nil {
+		return
+	}
+	for _, bot := range fresh {
+		if !bot.Bot || bot.Deleted {
+			continue
+		}
+		for _, u := range missing[bot.ID] {
+			if u.Photo == nil && bot.PhotoID != 0 {
+				u.SetPhoto(tgUserProfilePhoto(bot))
+			}
+			if u.Username == "" && len(u.Usernames) == 0 && bot.Username != "" {
+				u.SetUsername(bot.Username)
+			}
+		}
+	}
 }

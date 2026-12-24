@@ -273,12 +273,6 @@ type Options struct {
 	// built-in bots' Mini Apps) on the same-port HTTP side, ahead of the web
 	// client, like MapTiles.
 	MiniApps http.Handler
-	// CryptoCheckout, when set, serves /pay/... (internal/app/cryptopay/checkout,
-	// the crypto checkout page of the apps' Top Up) on the same-port HTTP
-	// side, ahead of the web client, like MiniApps. It is also served on the
-	// public link listener; here it lets the payment form point at the web
-	// client's host, which the apps do not treat as their t.me alias.
-	CryptoCheckout http.Handler
 	// PublicStats, when set, serves publicstats.Path (rounded server-wide
 	// totals for a public website) on the same-port HTTP side, next to
 	// ServerInfoPath. It is also served on the public link listener; both
@@ -533,7 +527,6 @@ type Server struct {
 	webClient                http.Handler
 	mapTiles                 http.Handler
 	miniApps                 http.Handler
-	cryptoCheckout           http.Handler
 	publicStats              http.Handler
 	readTimeout              time.Duration
 	handshakeTimeout         time.Duration
@@ -609,7 +602,6 @@ func New(opts Options) *Server {
 		webClient:                opts.WebClient,
 		mapTiles:                 opts.MapTiles,
 		miniApps:                 opts.MiniApps,
-		cryptoCheckout:           opts.CryptoCheckout,
 		publicStats:              opts.PublicStats,
 		readTimeout:              opts.ReadTimeout,
 		handshakeTimeout:         opts.HandshakeIdleTimeout,
@@ -798,12 +790,12 @@ func (s *Server) serveMixed(ctx context.Context, ln net.Listener) error {
 	wsLn := newTransportPacketMessageListener(wsRawLn)
 
 	httpServer := &http.Server{
-		Handler: cryptoCheckoutRouteHandler(miniAppsRouteHandler(mapTilesRouteHandler(publicStatsRouteHandler(serverInfoHTTPHandler(
+		Handler: miniAppsRouteHandler(mapTilesRouteHandler(publicStatsRouteHandler(serverInfoHTTPHandler(
 			webClientRouteHandler(websocketRouteHandler(wsHandler, s.websocketOrigins), s.webClient),
 			s.dc,
 			s.pubKeyPEM,
 			s.identityStore,
-		), s.publicStats), s.mapTiles), s.miniApps), s.cryptoCheckout),
+		), s.publicStats), s.mapTiles), s.miniApps),
 		ReadHeaderTimeout: minDuration(10*time.Second, s.handshakeTimeout),
 		// An idle keep-alive connection (a browser that opened the web client and
 		// went away) must not hold a slot for good. WebSocket connections are

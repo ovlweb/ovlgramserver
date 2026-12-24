@@ -928,7 +928,7 @@ WITH input AS (
   FROM unnest($1::text[]) WITH ORDINALITY AS p(peer_type, ord)
   JOIN unnest($2::bigint[]) WITH ORDINALITY AS i(peer_id, ord) USING (ord)
 )
-SELECT input.peer_type, input.peer_id, COALESCE(MAX(s.story_id), 0)::int
+SELECT input.peer_type, input.peer_id, COALESCE(MAX(s.story_id), 0)::int, COALESCE(bool_or(s.media->>'kind'='video_stream'), false)
 FROM input
 LEFT JOIN stories s
   ON s.owner_peer_type = input.peer_type
@@ -946,7 +946,7 @@ ORDER BY input.ord ASC`, peerTypes, peerIDs, int32(now), viewerUserID)
 	for rows.Next() {
 		var peerType string
 		var item domain.RecentStory
-		if err := rows.Scan(&peerType, &item.Peer.ID, &item.MaxID); err != nil {
+		if err := rows.Scan(&peerType, &item.Peer.ID, &item.MaxID, &item.Live); err != nil {
 			return nil, fmt.Errorf("scan story peer max id: %w", err)
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -1037,7 +1037,7 @@ WITH input AS (
   JOIN unnest($2::bigint[]) WITH ORDINALITY AS i(peer_id, ord) USING (ord)
 ),
 recent AS (
-  SELECT input.peer_type, input.peer_id, input.ord, COALESCE(MAX(s.story_id), 0)::int AS max_story_id
+  SELECT input.peer_type, input.peer_id, input.ord, COALESCE(MAX(s.story_id), 0)::int AS max_story_id, COALESCE(bool_or(s.media->>'kind'='video_stream'), false) AS live
   FROM input
   LEFT JOIN stories s
     ON s.owner_peer_type = input.peer_type
@@ -1047,7 +1047,7 @@ recent AS (
    AND `+storyVisiblePredicate("$4")+`
   GROUP BY input.ord, input.peer_type, input.peer_id
 )
-SELECT recent.peer_type, recent.peer_id, recent.max_story_id, (h.viewer_user_id IS NOT NULL) AS hidden
+SELECT recent.peer_type, recent.peer_id, recent.max_story_id, recent.live, (h.viewer_user_id IS NOT NULL) AS hidden
 FROM recent
 LEFT JOIN story_hidden_peers h
   ON h.viewer_user_id = $4
@@ -1062,7 +1062,7 @@ ORDER BY recent.ord ASC`, peerTypes, peerIDs, int32(now), viewerUserID)
 	for rows.Next() {
 		var peerType string
 		var item domain.PeerStoryProjection
-		if err := rows.Scan(&peerType, &item.Peer.ID, &item.Recent.MaxID, &item.Hidden); err != nil {
+		if err := rows.Scan(&peerType, &item.Peer.ID, &item.Recent.MaxID, &item.Recent.Live, &item.Hidden); err != nil {
 			return nil, fmt.Errorf("scan story peer projection: %w", err)
 		}
 		item.Peer.Type = domain.PeerType(peerType)
@@ -1683,6 +1683,9 @@ func (s *StoryStore) EditStory(ctx context.Context, req domain.StoryEditRequest)
 	current, err := s.getOwnerStory(ctx, req.Owner, req.ID)
 	if err != nil {
 		return domain.StoryEditResult{}, err
+	}
+	if liveStoryStream(current) != nil && (req.UpdateMedia || req.UpdatePrivacy) {
+		return domain.StoryEditResult{}, domain.ErrStoryNotModified
 	}
 	updated := clonePGStory(current)
 	if req.UpdateMedia {

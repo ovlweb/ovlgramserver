@@ -190,6 +190,22 @@ func (s *Service) createStickerSet(ctx context.Context, req domain.CreateSticker
 		if err != nil {
 			return domain.StickerSet{}, nil, err
 		}
+		if item.DocumentID == thumbID && !photoSizesHaveRaster(doc.Thumbs) && (doc.MimeType == stickerMaterialMimeTGS || doc.MimeType == stickerMaterialMimeWebM) {
+			// Keep the selected cover available through native sticker thumbnail locations too.
+			if png := s.StickerCover(ctx, doc); len(png) > 0 {
+				stats := &SeedStats{}
+				ps, ok, err := s.seedRasterFallbackThumb(ctx, doc.ID, png, stats)
+				if err != nil {
+					return domain.StickerSet{}, nil, err
+				}
+				if ok {
+					doc.Thumbs = append(doc.Thumbs, ps)
+					if err := s.ensureSeedCachedThumbBlobs(ctx, doc, stats); err != nil {
+						return domain.StickerSet{}, nil, err
+					}
+				}
+			}
+		}
 		if isMaskStickerSet(set) && item.MaskCoords != nil {
 			doc = setStickerMaskCoords(doc, item.MaskCoords)
 		}
@@ -198,6 +214,11 @@ func (s *Service) createStickerSet(ctx context.Context, req domain.CreateSticker
 		set.Keywords = upsertStickerKeywords(set.Keywords, parseStickerKeywords(doc.ID, item.Keywords))
 		finalBySourceID[item.DocumentID] = doc
 		updatedDocs = append(updatedDocs, doc)
+	}
+	set.Animated, set.Videos = true, true
+	for _, doc := range updatedDocs {
+		set.Animated = set.Animated && doc.MimeType == stickerMaterialMimeTGS
+		set.Videos = set.Videos && doc.MimeType == stickerMaterialMimeWebM
 	}
 	set.Count = len(set.DocumentIDs)
 	if thumbID != 0 {
@@ -386,8 +407,10 @@ func (s *Service) ensureStickerMaterialShape(ctx context.Context, doc domain.Doc
 		if err != nil {
 			return domain.Document{}, err
 		}
+		var data []byte
 		if !hasImageSize {
-			data, ok := s.readStickerMaterialBlob(ctx, doc)
+			var ok bool
+			data, ok = s.readStickerMaterialBlob(ctx, doc)
 			if !ok {
 				return domain.Document{}, domain.ErrStickerSetFileInvalid
 			}
@@ -400,6 +423,9 @@ func (s *Service) ensureStickerMaterialShape(ctx context.Context, doc domain.Doc
 				W:    w,
 				H:    h,
 			})
+		}
+		if _, err := s.addStaticStickerPreview(ctx, &doc, data); err != nil {
+			return domain.Document{}, err
 		}
 	case stickerMaterialMimeWebM, stickerMaterialMimeMP4:
 		if !hasVideo {
@@ -592,7 +618,7 @@ func validateStickerSetShortName(shortName string) error {
 }
 
 func validateStickerEmoji(emoji string) error {
-	if emoji == "" || utf8.RuneCountInString(emoji) > 64 {
+	if !domain.ValidStickerSetEmoji(emoji) {
 		return domain.ErrStickerSetEmojiInvalid
 	}
 	return nil

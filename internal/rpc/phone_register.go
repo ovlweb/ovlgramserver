@@ -67,6 +67,8 @@ func (r *Router) registerPhone(d *tlprofile.Dispatcher) {
 	registerRPC[*tg.PhoneGetGroupCallRequest](d, tlprofile.SemanticMethodPhoneGetGroupCall, func(ctx context.Context, layerRequest *tg.PhoneGetGroupCallRequest) (any, error) {
 		return r.onPhoneGetGroupCall(ctx, layerRequest)
 	})
+	registerRPC(d, tlprofile.SemanticMethodPhoneGetGroupCallStars, r.onPhoneGetLiveStoryStars)
+	registerRPC(d, tlprofile.SemanticMethodPhoneSendGroupCallMessage, r.onPhoneSendLiveStoryComment)
 	registerRPC[*tg.PhoneGetGroupParticipantsRequest](d, tlprofile.SemanticMethodPhoneGetGroupParticipants, func(ctx context.Context, layerRequest *tg.PhoneGetGroupParticipantsRequest) (any, error) {
 		return r.onPhoneGetGroupParticipants(ctx, layerRequest)
 	})

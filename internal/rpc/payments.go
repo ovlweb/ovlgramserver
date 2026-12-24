@@ -208,10 +208,6 @@ func (r *Router) onPaymentsAssignPlayMarketTransaction(ctx context.Context, _ *t
 	return nil, tgerr.New(400, "STORE_PAYMENT_UNAVAILABLE")
 }
 
-// onPaymentsGetStarsRevenueStats: telesrv has no channel Star Gift economy, so
-// a channel or personal peer gets the zero-balance compatibility response. A
-// bot peer owned by the viewer reports the bot Stars wallet (XTR invoice
-// proceeds).
 func (r *Router) onPaymentsGetStarsRevenueStats(ctx context.Context, req *tg.PaymentsGetStarsRevenueStatsRequest) (*tg.PaymentsStarsRevenueStats, error) {
 	userID, _, err := r.currentUserID(ctx)
 	if err != nil {
@@ -242,7 +238,20 @@ func (r *Router) onPaymentsGetStarsRevenueStats(ctx context.Context, req *tg.Pay
 			return r.channelStarsRevenueStats(ctx, view)
 		}
 	}
-	return tdesktop.StarsRevenueStats(ton), nil
+	stats := tdesktop.StarsRevenueStats(req.GetTon())
+	if req.GetTon() && owner.Type == domain.PeerTypeUser && owner.ID == userID && canUseGramEarningsBalance(ctx) {
+		wallet, err := r.localMoneyWallet(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if wallet.Address != "" {
+			amount := &tg.StarsTonAmount{Amount: wallet.Balance}
+			stats.Status.CurrentBalance = amount
+			stats.Status.AvailableBalance = amount
+			stats.UsdRate = 0
+		}
+	}
+	return stats, nil
 }
 
 // onPaymentsGetStarsStatus resolves the caller's own Stars balance from the
@@ -269,7 +278,7 @@ func (r *Router) onPaymentsGetStarsStatus(ctx context.Context, req *tg.PaymentsG
 	}
 	if ton || owner.Type != domain.PeerTypeUser || r.deps.Stars == nil {
 		if ton {
-			return emptyStarsStatus(&tg.StarsTonAmount{}), nil
+			return r.localGramStatus(ctx, userID, owner)
 		}
 		return emptyStarsStatus(&tg.StarsAmount{}), nil
 	}
@@ -343,7 +352,7 @@ func (r *Router) onPaymentsGetStarsTransactions(ctx context.Context, req *tg.Pay
 	}
 	if ton || owner.Type != domain.PeerTypeUser || r.deps.Stars == nil {
 		if ton {
-			return emptyStarsStatus(&tg.StarsTonAmount{}), nil
+			return r.localGramStatus(ctx, userID, owner)
 		}
 		return emptyStarsStatus(&tg.StarsAmount{}), nil
 	}
@@ -438,8 +447,8 @@ func tgStarsTransactions(in []domain.StarsTransaction) []tg.StarsTransaction {
 			Date:   t.Date,
 			Peer:   tgStarsTransactionPeer(t),
 		}
-		if title := domain.StarsTransactionDisplayTitle(t.Reason, t.Title); title != "" {
-			item.SetTitle(title)
+		if t.Title != "" {
+			item.SetTitle(t.Title)
 		}
 		if t.Description != "" {
 			item.SetDescription(t.Description)
@@ -484,25 +493,16 @@ func tgStarsTransactions(in []domain.StarsTransaction) []tg.StarsTransaction {
 	return out
 }
 
-// tgStarsTransactionPeer picks the counterparty constructor: server-issued
-// Stars (grant, top-up, monthly claim, donation deposit) come from the
-// server's own service account (777000), Premium and crypto purchases from
-// the Premium bot, a real peer through tgPeer, and anything else falls back to
-// Unsupported (the Peer field is required, never nil). Fragment is never used:
-// it exists only on Telegram's own servers, so "Fragment" rows would be false
-// here.
-//
-// A crypto purchase (our own checkout: server wallet or NOWPayments) is
-// mapped at read time, so rows already stored render the same way. Every
-// client shows the Premium bot peer as a neutral top-up: Android "Stars
-// Top-Up Bot", Desktop "Stars Top-Up" / "Premium Bot", iOS "Stars Top-Up"
-// via Premium Bot, Web "Stars Bot"; Fragment would claim "Purchase from
-// Fragment" (and the store peers claim Google Play / App Store).
+// tgStarsTransactionPeer picks the counterparty constructor: grant/topup go
+// through Fragment (the off-platform top-up rail), Premium through the
+// Premium bot, a real peer through tgPeer, and anything else falls back to
+// Unsupported (the Peer field is required, never nil).
 func tgStarsTransactionPeer(t domain.StarsTransaction) tg.StarsTransactionPeerClass {
 	switch t.Reason {
-	case domain.StarsReasonGrant, domain.StarsReasonTopup, domain.StarsReasonMonthlyClaim, domain.StarsReasonDonationDeposit:
-		return &tg.StarsTransactionPeer{Peer: &tg.PeerUser{UserID: domain.OfficialSystemUserID}}
-	case domain.StarsReasonPremium, domain.StarsReasonCryptoPurchase:
+	case domain.StarsReasonGrant, domain.StarsReasonTopup, domain.StarsReasonMonthlyClaim, domain.StarsReasonDonationDeposit,
+		domain.StarsReasonCryptoPurchase:
+		return &tg.StarsTransactionPeerFragment{}
+	case domain.StarsReasonPremium:
 		return &tg.StarsTransactionPeerPremiumBot{}
 	}
 	if t.Peer.Type != "" && t.Peer.ID != 0 {
@@ -518,38 +518,23 @@ func tgStarsTransactionPeer(t domain.StarsTransaction) tg.StarsTransactionPeerCl
 func starsTransactionUserIDs(in []domain.StarsTransaction) []int64 {
 	seen := make(map[int64]struct{}, len(in))
 	ids := make([]int64, 0, len(in))
-	add := func(id int64) {
-		if _, ok := seen[id]; ok {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
 	for _, t := range in {
-		if t.StarRefPeer.Type == domain.PeerTypeUser && t.StarRefPeer.ID > 0 { // wave3-affiliate
-			add(t.StarRefPeer.ID)
-		}
-		if starsTransactionFromSystemUser(t.Reason) {
-			add(domain.OfficialSystemUserID)
-			continue
+		if t.StarRefPeer.Type == domain.PeerTypeUser && t.StarRefPeer.ID > 0 {
+			if _, ok := seen[t.StarRefPeer.ID]; !ok {
+				seen[t.StarRefPeer.ID] = struct{}{}
+				ids = append(ids, t.StarRefPeer.ID)
+			}
 		}
 		if t.Peer.Type != domain.PeerTypeUser || t.Peer.ID == 0 {
 			continue
 		}
-		add(t.Peer.ID)
+		if _, ok := seen[t.Peer.ID]; ok {
+			continue
+		}
+		seen[t.Peer.ID] = struct{}{}
+		ids = append(ids, t.Peer.ID)
 	}
 	return ids
-}
-
-// starsTransactionFromSystemUser reports whether tgStarsTransactionPeer shows
-// the row as coming from the service account, whose user object must then be
-// sent along with the history.
-func starsTransactionFromSystemUser(reason domain.StarsTransactionReason) bool {
-	switch reason {
-	case domain.StarsReasonGrant, domain.StarsReasonTopup, domain.StarsReasonMonthlyClaim, domain.StarsReasonDonationDeposit:
-		return true
-	}
-	return false
 }
 
 // starsErr maps a Stars ledger domain error to a client-recognizable tgerr.

@@ -177,7 +177,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 	applyPrivateContactRestrictionToUser(user, contactRestriction)
 	r.applyPeerReadModels(ctx, currentUserID, []tg.UserClass{user}, nil)
 	loadEpoch := r.userFullProjectionCache.LoadEpoch()
-	if full, ok := r.userFullProjectionCache.Lookup(currentUserID, u.ID); ok {
+	if full, ok := r.userFullProjectionCache.Lookup(currentUserID, u.ID); ok && !u.Bot {
 		if !applyContactNoteToUserFull(u, &full) {
 			return nil, internalErr()
 		}
@@ -190,6 +190,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 		r.applyStoriesPinnedAvailableToUserFull(ctx, currentUserID, u.ID, &full)
 		r.applyNotifySettingsToUserFull(ctx, currentUserID, u.ID, &full)
 		r.applyBotVerificationToUserFull(ctx, u.ID, &full)
+		r.applyLocalMoneyCard(ctx, currentUserID, u.ID, &full)
 		r.applyStarRefProgramToUserFull(ctx, u, &full) // wave3-affiliate
 		r.applyScopedBotSettingsToUserFull(ctx, currentUserID, u, &full)
 		applyPrivateContactRestrictionToUserFull(&full, contactRestriction)
@@ -205,7 +206,9 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 	if err != nil {
 		return nil, err
 	}
-	r.userFullProjectionCache.StoreIfEpoch(currentUserID, u.ID, full, loadEpoch)
+	if !u.Bot {
+		r.userFullProjectionCache.StoreIfEpoch(currentUserID, u.ID, full, loadEpoch)
+	}
 	if !applyContactNoteToUserFull(u, &full) {
 		return nil, internalErr()
 	}
@@ -221,6 +224,7 @@ func (r *Router) onUsersGetFullUser(ctx context.Context, id tg.InputUserClass) (
 	// is not baked into the per-(viewer,target) cache, so a revoked badge is gone on
 	// the next response instead of lingering for the cache TTL.
 	r.applyBotVerificationToUserFull(ctx, u.ID, &full)
+	r.applyLocalMoneyCard(ctx, currentUserID, u.ID, &full)
 	r.applyStarRefProgramToUserFull(ctx, u, &full) // wave3-affiliate
 	// Per-chat/per-language commands and menu button: after the cache, since the
 	// language comes from the calling client.
@@ -335,6 +339,13 @@ func (r *Router) buildUserFullProjection(ctx context.Context, currentUserID int6
 		About:          about,
 		Settings:       tg.PeerSettings{},
 		NotifySettings: *tdesktop.NotifySettings(),
+	}
+	if u.ID == currentUserID && r.deps.Promotions != nil {
+		enabled, err := r.deps.Promotions.SponsoredEnabled(ctx, u.ID)
+		if err != nil {
+			return tg.UserFull{}, internalErr()
+		}
+		full.SetSponsoredEnabled(enabled)
 	}
 	if tab, ok := r.mainTabFor(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: u.ID}); ok {
 		full.SetMainTab(tab)

@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // 本文件定义媒体相关的业务值对象（文档、照片、贴纸集、可用 reaction、消息媒体）。
@@ -420,22 +421,23 @@ func ClonePhotoPtr(photo *Photo) *Photo {
 type MessageMediaKind string
 
 const (
-	MessageMediaKindNone     MessageMediaKind = ""
-	MessageMediaKindPhoto    MessageMediaKind = "photo"
-	MessageMediaKindDocument MessageMediaKind = "document"
-	MessageMediaKindContact  MessageMediaKind = "contact"
-	MessageMediaKindService  MessageMediaKind = "service"
-	MessageMediaKindGeo      MessageMediaKind = "geo"
-	MessageMediaKindVenue    MessageMediaKind = "venue"
-	MessageMediaKindDice     MessageMediaKind = "dice"
-	MessageMediaKindPoll     MessageMediaKind = "poll"
-	MessageMediaKindGeoLive  MessageMediaKind = "geo_live"
-	MessageMediaKindTodo     MessageMediaKind = "todo"
-	MessageMediaKindStory    MessageMediaKind = "story"
-	MessageMediaKindWebPage  MessageMediaKind = "web_page"
-	MessageMediaKindGiveaway MessageMediaKind = "giveaway"
-	MessageMediaKindInvoice  MessageMediaKind = "invoice"
-	MessageMediaKindWidget   MessageMediaKind = "widget"
+	MessageMediaKindNone        MessageMediaKind = ""
+	MessageMediaKindPhoto       MessageMediaKind = "photo"
+	MessageMediaKindDocument    MessageMediaKind = "document"
+	MessageMediaKindContact     MessageMediaKind = "contact"
+	MessageMediaKindService     MessageMediaKind = "service"
+	MessageMediaKindGeo         MessageMediaKind = "geo"
+	MessageMediaKindVenue       MessageMediaKind = "venue"
+	MessageMediaKindDice        MessageMediaKind = "dice"
+	MessageMediaKindPoll        MessageMediaKind = "poll"
+	MessageMediaKindGeoLive     MessageMediaKind = "geo_live"
+	MessageMediaKindTodo        MessageMediaKind = "todo"
+	MessageMediaKindStory       MessageMediaKind = "story"
+	MessageMediaKindWebPage     MessageMediaKind = "web_page"
+	MessageMediaKindGiveaway    MessageMediaKind = "giveaway"
+	MessageMediaKindInvoice     MessageMediaKind = "invoice"
+	MessageMediaKindWidget      MessageMediaKind = "widget"
+	MessageMediaKindVideoStream MessageMediaKind = "video_stream"
 )
 
 // MessageGiveaway is the immutable launch-card snapshot shown in the boost
@@ -708,7 +710,14 @@ type MessageNoForwardsAction struct {
 }
 
 // MessageServiceAction 是私聊服务消息动作的协议中立表示。
+const MessageServiceActionGram MessageServiceActionKind = "gram_transfer"
+const WalletPack = "local_gram_pack_v1"
+const WalletPackAmount int64 = 10_000_000_000
+
 type MessageServiceAction struct {
+	GramAmount            int64                               `json:"gram_amount,omitempty"`
+	GramAddress           string                              `json:"gram_address,omitempty"`
+	GramTransaction       string                              `json:"gram_transaction,omitempty"`
 	Kind                  MessageServiceActionKind            `json:"kind"`
 	Photo                 *Photo                              `json:"photo,omitempty"`
 	Call                  *MessagePhoneCallAction             `json:"call,omitempty"`
@@ -829,7 +838,13 @@ type MessageStarGiftAction struct {
 }
 
 // MessageMedia 是一条消息媒体载荷的业务表示（落库为消息行上的 JSONB 快照）。
+type StoryVideoStream struct {
+	CallID         int64 `json:"call_id"`
+	CallAccessHash int64 `json:"call_access_hash"`
+}
+
 type MessageMedia struct {
+	VideoStream    *StoryVideoStream     `json:"video_stream,omitempty"`
 	Kind           MessageMediaKind      `json:"kind"`
 	Photo          *Photo                `json:"photo,omitempty"`
 	LivePhotoVideo *Document             `json:"live_photo_video,omitempty"`
@@ -991,6 +1006,7 @@ const (
 	MaxStickerSetShortNameLen = 32
 	MaxStickerSetTitleLen     = 64
 	MaxStickerSetItems        = 120
+	MaxEmojiSetItems          = 200
 	MaxStickerSetKeywords     = 20
 	MaxStickerSetKeywordLen   = 32
 )
@@ -1150,4 +1166,15 @@ func dedupNonZeroIDs(ids ...int64) []int64 {
 		out = append(out, id)
 	}
 	return out
+}
+
+func StickerSetItemLimit(kind StickerSetKind) int {
+	if kind == StickerSetKindEmoji {
+		return MaxEmojiSetItems
+	}
+	return MaxStickerSetItems
+}
+
+func ValidStickerSetEmoji(emoji string) bool {
+	return emoji != "" && utf8.RuneCountInString(emoji) <= 64
 }

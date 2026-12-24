@@ -84,10 +84,15 @@ func (s *ChannelStore) ApplyPremiumBoost(ctx context.Context, userID, channelID 
 	if _, _, err := s.getChannelForMember(ctx, tx, userID, channelID); err != nil {
 		return domain.PremiumMyBoosts{}, err
 	}
+	// Lock the account even when an unused slot has no row to lock yet.
+	var lockedUserID int64
+	if err := tx.QueryRow(ctx, "SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE", userID).Scan(&lockedUserID); err != nil {
+		return domain.PremiumMyBoosts{}, fmt.Errorf("lock boost owner: %w", err)
+	}
 	peer := domain.Peer{Type: domain.PeerTypeChannel, ID: channelID}
 	invalidatedPeers := make(map[domain.Peer]struct{}, len(slots)+1)
 	for _, slotID := range slots {
-		if slotID != domain.DefaultPremiumBoostSlotID {
+		if !domain.IsBasePremiumBoostSlot(slotID) {
 			return domain.PremiumMyBoosts{}, domain.ErrChannelInvalid
 		}
 		current, err := getPremiumBoostSlotForUpdate(ctx, tx, userID, slotID)
@@ -103,6 +108,9 @@ func (s *ChannelStore) ApplyPremiumBoost(ctx context.Context, userID, channelID 
 			premiumUntil,
 			domain.DefaultPremiumBoostReassignCooldownSeconds,
 		)
+		if errors.Is(err, domain.ErrBoostNotModified) {
+			continue
+		}
 		if err != nil {
 			return domain.PremiumMyBoosts{}, err
 		}
@@ -118,6 +126,9 @@ func (s *ChannelStore) ApplyPremiumBoost(ctx context.Context, userID, channelID 
 		if err := upsertPremiumBoostSlot(ctx, tx, next); err != nil {
 			return domain.PremiumMyBoosts{}, fmt.Errorf("upsert premium boost slot: %w", err)
 		}
+	}
+	if len(invalidatedPeers) == 0 {
+		return domain.PremiumMyBoosts{}, domain.ErrBoostNotModified
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.PremiumMyBoosts{}, fmt.Errorf("commit apply premium boost: %w", err)
@@ -244,18 +255,11 @@ ORDER BY slot ASC`, userID, now)
 		return domain.PremiumMyBoosts{}, fmt.Errorf("list my boost slots: %w", err)
 	}
 	defer rows.Close()
-	foundBase := false
 	channelRefs := make(map[int64]struct{})
 	for rows.Next() {
 		slot, err := scanPremiumBoostSlot(rows)
 		if err != nil {
 			return domain.PremiumMyBoosts{}, err
-		}
-		if slot.Slot == domain.DefaultPremiumBoostSlotID {
-			foundBase = true
-			if slot.Expires < premiumUntil {
-				slot.Expires = premiumUntil
-			}
 		}
 		out.Slots = append(out.Slots, slot)
 		if slot.Peer.Type == domain.PeerTypeChannel && slot.Peer.ID != 0 {
@@ -265,13 +269,7 @@ ORDER BY slot ASC`, userID, now)
 	if err := rows.Err(); err != nil {
 		return domain.PremiumMyBoosts{}, err
 	}
-	if !foundBase {
-		out.Slots = append(out.Slots, domain.PremiumBoostSlot{
-			UserID:     userID,
-			Slot:       domain.DefaultPremiumBoostSlotID,
-			Multiplier: 1,
-		})
-	}
+	out.Slots = domain.WithBasePremiumBoostSlots(out.Slots, userID, premiumUntil)
 	if len(channelRefs) > 0 {
 		channels, err := listChannelsByIDsInOrder(ctx, db, mapKeysInt64(channelRefs))
 		if err != nil {

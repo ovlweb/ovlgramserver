@@ -51,5 +51,26 @@ func (s *Service) SeedDefaultVerifier(ctx context.Context) (bool, error) {
 	}); err != nil {
 		return false, fmt.Errorf("seed default verifier grant: %w", err)
 	}
+	// Only the bundled verifier's initial setup can add the sample mark to
+	// this server-owned example bot. Operator revocations survive restarts.
+	if s.users != nil {
+		_, found, err := s.users.AdminUser(ctx, domain.RoseBotUserID)
+		if err != nil {
+			return true, err
+		}
+		if found {
+			st, err := s.writeStore()
+			if err != nil {
+				return true, err
+			}
+			_, _, err = st.GrantCustomVerification(ctx, domain.CustomVerification{
+				VerifierBotID: domain.VerifierBotUserID, Peer: domain.Peer{Type: domain.PeerTypeUser, ID: domain.RoseBotUserID},
+				IconDocumentID: icon.DocumentID, Description: "Sample third-party mark from the bundled OwpenGram verifier.",
+			})
+			if err != nil {
+				return true, fmt.Errorf("seed sample verification mark: %w", err)
+			}
+		}
+	}
 	return true, nil
 }

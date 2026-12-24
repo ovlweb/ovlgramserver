@@ -104,3 +104,10 @@ func FrameAncestors(urls ...string) []string {
 	}
 	return out
 }
+
+func StickersURL(base string) string {
+	if base == "" {
+		return ""
+	}
+	return base + "/miniapps/stickers/"
+}

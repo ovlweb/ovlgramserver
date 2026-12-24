@@ -145,7 +145,7 @@ type Service struct {
 	// emailSignupPhonePrefixes 是 SignUp 时随机挑选的账号展示号码号段前缀
 	// 列表（domain.NewEmailSignupDisplayPhone）；与 emailSignupEnabled 本身
 	// 用的合成 wire 号码前缀（固定 "888"，见 domain.EncodeEmailPhone）无关。
-	// 为空时退回默认 "0"（domain.AnonymousPhonePrefix）。
+	// 为空时退回默认 "888"。
 	emailSignupPhonePrefixes []string
 	// emailDomains (TELESRV_EMAIL_ALLOWED_DOMAINS) gates which email domains
 	// may create a new email-signup account; empty allows all. Existing
@@ -186,19 +186,6 @@ type Service struct {
 type loginEmailStore interface {
 	LoginEmailByPhone(ctx context.Context, phone string) (string, bool, error)
 	SetLoginEmail(ctx context.Context, userID int64, email string) error
-}
-
-// loginEmailOwnerLookup is the optional loginEmailStore capability that finds
-// the account whose login email is a given address (account.Service).
-type loginEmailOwnerLookup interface {
-	LoginEmailOwner(ctx context.Context, email string) (int64, bool, error)
-}
-
-// loginEmailAvailability is the optional loginEmailStore capability
-// (account.Service) that reports whether email may become userID's login
-// email (userID 0: a new account), without writing anything.
-type loginEmailAvailability interface {
-	LoginEmailAvailable(ctx context.Context, userID int64, email string) error
 }
 
 type LoginEmailOptions struct {
@@ -608,6 +595,19 @@ func (s *Service) SendCode(ctx context.Context, phone string) (string, error) {
 	issuedUserID := int64(0)
 	if found {
 		issuedUserID = existing.ID
+		if len(phone) == 11 && strings.HasPrefix(phone, "888") && existing.Phone != "" && existing.Phone != phone && !domain.IsEmailSignupPhone(phone) {
+			// Never route an alias challenge to SMS, the developer code or a new email.
+			if s.loginEmails != nil && (s.loginEmailEnabled || s.emailSignupEnabled) {
+				email, bound, e := s.loginEmails.LoginEmailByPhone(ctx, existing.Phone)
+				if e != nil {
+					return "", e
+				}
+				if bound && email != "" {
+					return s.createEmailLoginCode(ctx, phone, email, existing.ID)
+				}
+			}
+			return s.issuePhoneCode(ctx, phone, existing.ID, true)
+		}
 	}
 	if s.emailSignupEnabled {
 		if email, ok := domain.DecodeEmailPhone(phone); ok {
@@ -698,35 +698,18 @@ func (s *Service) currentPhoneOwner(ctx context.Context, phone string) (domain.U
 	}
 	if s.emailSignupEnabled {
 		if email, ok := domain.DecodeEmailPhone(phone); ok {
-			return s.accountByEmail(ctx, email)
+			return s.users.ByEmail(ctx, email)
 		}
 	}
-	return s.users.ByPhone(ctx, phone)
-}
-
-// accountByEmail resolves email sign-in. The account whose signup email it
-// is comes first; otherwise an account registered with a phone number whose
-// login email (the code channel) it is. Those accounts used to be reachable
-// only by typing their number, and their numbers are anonymous placeholders
-// that may change, so the address they verified must reach them too.
-func (s *Service) accountByEmail(ctx context.Context, email string) (domain.User, bool, error) {
-	u, found, err := s.users.ByEmail(ctx, email)
-	if err != nil || found {
-		return u, found, err
+	u, found, err := s.users.ByPhone(ctx, phone)
+	if !found && err == nil && len(phone) == 11 && strings.HasPrefix(phone, "888") {
+		if a, ok := s.users.(interface {
+			LoginAlias(context.Context, string) (domain.User, bool, error)
+		}); ok {
+			return a.LoginAlias(ctx, phone)
+		}
 	}
-	lookup, ok := s.loginEmails.(loginEmailOwnerLookup)
-	if !ok || s.loginEmails == nil {
-		return domain.User{}, false, nil
-	}
-	userID, found, err := lookup.LoginEmailOwner(ctx, email)
-	if err != nil || !found || userID == 0 {
-		return domain.User{}, false, err
-	}
-	u, found, err = s.users.ByID(ctx, userID)
-	if err != nil || !found || u.Deleted || u.Bot {
-		return domain.User{}, false, err
-	}
-	return u, true, nil
+	return u, found, err
 }
 
 func (s *Service) issuedOwnerMatches(ctx context.Context, phone string, issuedUserID int64) (bool, error) {
@@ -760,14 +743,23 @@ func (s *Service) invalidateLoginCodeDetached(ctx context.Context, hash, phone s
 }
 
 func (s *Service) createPhoneCode(ctx context.Context, phone string, existingUserID int64) (string, error) {
+	return s.issuePhoneCode(ctx, phone, existingUserID, false)
+}
+func (s *Service) issuePhoneCode(ctx context.Context, phone string, existingUserID int64, alias bool) (string, error) {
 	hash, err := randomHex(8)
 	if err != nil {
 		return "", err
 	}
 	code := s.fixedCode
+	if alias {
+		code, err = randomDigits(6)
+		if err != nil {
+			return "", err
+		}
+	}
 	channel := codeChannelPhone
 	deliveryID := ""
-	if s.phoneCodeSender != nil {
+	if !alias && s.phoneCodeSender != nil {
 		code, err = randomDigits(s.phoneCodeLength)
 		if err != nil {
 			return "", err
@@ -805,7 +797,7 @@ func (s *Service) createPhoneCode(ctx context.Context, phone string, existingUse
 			return "", err
 		}
 	}
-	if s.phoneCodeSender != nil {
+	if !alias && s.phoneCodeSender != nil {
 		request := otpdelivery.Request{
 			DeliveryID: deliveryID,
 			Purpose:    otpdelivery.PurposeLoginSMS,
@@ -1084,6 +1076,9 @@ func (s *Service) resendCode(ctx context.Context, authKeyID [8]byte, phone, phon
 	}
 	if rec.Channel != codeChannelPhone && rec.Channel != codeChannelSMS {
 		return "", ErrCodeInvalid
+	}
+	if len(phone) == 11 && strings.HasPrefix(phone, "888") && rec.IssuedUserID != 0 {
+		return s.SendCode(ctx, phone)
 	}
 	return s.createPhoneCode(ctx, phone, rec.IssuedUserID)
 }
@@ -1555,38 +1550,24 @@ func (s *Service) SignUp(ctx context.Context, auth domain.Authorization, phone, 
 	if s.premiumGrantMonths > 0 {
 		newUser.PremiumUntil = int(time.Now().AddDate(0, s.premiumGrantMonths, 0).Unix())
 	}
-	// Email-signup accounts have no phone number of their own to fall back
-	// on — the email they just verified *is* their account identity — so
-	// the "login email" shown in Settings (account_passwords.login_email,
-	// the older recovery-email feature reused for delivery) must be
-	// populated too, or a freshly created account looks like it has none
-	// configured even though it plainly does.
-	loginEmail := ""
-	if rec.VerifiedEmail && strings.TrimSpace(rec.PendingEmail) != "" {
-		loginEmail = rec.PendingEmail
-	} else if newUser.SignupEmail != "" {
-		loginEmail = newUser.SignupEmail
-	}
-	// Check the login email before creating the row: a failure after Create
-	// used to leave an orphan user (row created, auth key never bound) that
-	// still owned the phone/email (EMAIL_IDENTITY_CONTRACT §7).
-	if loginEmail != "" && s.loginEmails != nil {
-		if checker, ok := s.loginEmails.(loginEmailAvailability); ok {
-			if err := checker.LoginEmailAvailable(ctx, 0, loginEmail); err != nil {
-				return domain.User{}, domain.Message{}, err
-			}
-		}
-	}
 	u, err := s.users.Create(ctx, newUser)
 	if err != nil {
 		return domain.User{}, domain.Message{}, err
 	}
-	if loginEmail != "" && s.loginEmails != nil {
-		// Best effort once the account exists: it is complete without the
-		// login email (its identity is users.phone / users.signup_email), and
-		// failing here would strand the row unbound. Only a race with another
-		// account taking the same address since the check above gets here.
-		_ = s.loginEmails.SetLoginEmail(ctx, u.ID, loginEmail)
+	if rec.VerifiedEmail && strings.TrimSpace(rec.PendingEmail) != "" && s.loginEmails != nil {
+		if err := s.loginEmails.SetLoginEmail(ctx, u.ID, rec.PendingEmail); err != nil {
+			return domain.User{}, domain.Message{}, err
+		}
+	} else if u.SignupEmail != "" && s.loginEmails != nil {
+		// Email-signup accounts have no phone number of their own to fall back
+		// on — the email they just verified *is* their account identity — so
+		// the "login email" shown in Settings (account_passwords.login_email,
+		// the older recovery-email feature reused for delivery) must be
+		// populated too, or a freshly created account looks like it has none
+		// configured even though it plainly does.
+		if err := s.loginEmails.SetLoginEmail(ctx, u.ID, u.SignupEmail); err != nil {
+			return domain.User{}, domain.Message{}, err
+		}
 	}
 	if err := s.bind(ctx, auth, u.ID); err != nil {
 		return domain.User{}, domain.Message{}, err
@@ -2172,8 +2153,7 @@ func normalizePhone(phone string) string {
 	return domain.NormalizePhone(phone)
 }
 
-// assignEmailSignupDisplayPhone generates a short display number (+0 by
-// default) for a
+// assignEmailSignupDisplayPhone generates a short "888" display number for a
 // new email-signup account (see domain.NewEmailSignupDisplayPhone),
 // re-rolling on the astronomically unlikely collision with an existing
 // account's phone. maxEmailSignupPhoneAttempts bounds the loop so a store
@@ -2200,14 +2180,13 @@ func (s *Service) assignEmailSignupDisplayPhone(ctx context.Context) (string, er
 }
 
 // randomEmailSignupPhonePrefix picks one entry at random from prefixes,
-// falling back to the anonymous +0 range (domain.AnonymousPhonePrefix) when
-// the list is empty —
+// falling back to domain.EmailPhonePrefix ("888") when the list is empty —
 // config validation requires a non-empty list whenever email signup is
 // enabled, but store-agnostic callers (tests, WithEmailSignupPhonePrefixes
 // simply never called) shouldn't crash for lack of one.
 func randomEmailSignupPhonePrefix(prefixes []string) (string, error) {
 	if len(prefixes) == 0 {
-		return domain.AnonymousPhonePrefix, nil
+		return domain.EmailPhonePrefix, nil
 	}
 	if len(prefixes) == 1 {
 		return prefixes[0], nil

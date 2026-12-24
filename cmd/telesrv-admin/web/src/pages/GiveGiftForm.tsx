@@ -10,6 +10,10 @@ const SYSTEM_SENDER = "777000";
 
 type RecipientKind = "user" | "channel";
 
+function canGrantAttribute(attr: StarGiftCollectibleAttributeRow): boolean {
+  return !attr.crafted && (attr.rarity_kind !== "permille" || attr.rarity_permille > 0);
+}
+
 function attrLabel(attr: StarGiftCollectibleAttributeRow): string {
   const rarity = attr.rarity_permille > 0 ? ` · ${(attr.rarity_permille / 10).toFixed(1)}%` : "";
   return `${attr.name || `#${attr.id}`}${rarity}`;
@@ -60,9 +64,10 @@ export function GiveGiftForm({ gift, onDone }: { gift: StarGiftCatalogRow; onDon
     return () => { cancelled = true; };
   }, [upgradable, preview, gift.GiftID]);
 
-  function buildPayload(confirm: boolean): Record<string, unknown> {
+  function buildPayload(confirm: boolean, commandID?: string): Record<string, unknown> {
     return {
       gift_id: gift.GiftID,
+      ...(commandID ? { command_id: commandID } : {}),
       // Gifts are always sent from the official system account (777000).
       sender_user_id: SYSTEM_SENDER,
       user_id: kind === "user" ? String(recipientID) : "0",
@@ -100,7 +105,7 @@ export function GiveGiftForm({ gift, onDone }: { gift: StarGiftCatalogRow; onDon
     setBusy(true);
     setError("");
     try {
-      const commandResult = await api.action("/api/actions/give-star-gift", buildPayload(confirm));
+      const commandResult = await api.action("/api/actions/give-star-gift", buildPayload(confirm, confirm && result ? result.command_id.replace(/^dry-/, "exec-") : undefined));
       setResult(commandResult);
       if (confirm && !commandResult.error) {
         onDone?.();
@@ -173,21 +178,21 @@ export function GiveGiftForm({ gift, onDone }: { gift: StarGiftCatalogRow; onDon
                     <span>{"Model"}</span>
                     <select value={modelID} onChange={(event) => { setModelID(event.target.value); invalidateStaged(); }}>
                       <option value="0">{"Random"}</option>
-                      {(preview.models ?? []).map((attr) => <option key={attr.id} value={attr.id}>{attrLabel(attr)}</option>)}
+                      {(preview.models ?? []).filter(canGrantAttribute).map((attr) => <option key={attr.id} value={attr.id}>{attrLabel(attr)}</option>)}
                     </select>
                   </label>
                   <label>
                     <span>{"Pattern"}</span>
                     <select value={patternID} onChange={(event) => { setPatternID(event.target.value); invalidateStaged(); }}>
                       <option value="0">{"Random"}</option>
-                      {(preview.patterns ?? []).map((attr) => <option key={attr.id} value={attr.id}>{attrLabel(attr)}</option>)}
+                      {(preview.patterns ?? []).filter(canGrantAttribute).map((attr) => <option key={attr.id} value={attr.id}>{attrLabel(attr)}</option>)}
                     </select>
                   </label>
                   <label>
                     <span>{"Backdrop"}</span>
                     <select value={backdropID} onChange={(event) => { setBackdropID(event.target.value); invalidateStaged(); }}>
                       <option value="0">{"Random"}</option>
-                      {(preview.backdrops ?? []).map((attr) => <option key={attr.id} value={attr.id}>{attrLabel(attr)}</option>)}
+                      {(preview.backdrops ?? []).filter(canGrantAttribute).map((attr) => <option key={attr.id} value={attr.id}>{attrLabel(attr)}</option>)}
                     </select>
                   </label>
                 </div>

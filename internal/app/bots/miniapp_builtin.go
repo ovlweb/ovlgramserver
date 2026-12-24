@@ -21,7 +21,7 @@ import (
 // IsBuiltinMiniAppBot reports whether botUserID is a built-in bot that has a
 // mini app.
 func IsBuiltinMiniAppBot(botUserID int64) bool {
-	return botUserID == domain.BotFatherUserID || botUserID == domain.PremiumBotUserID
+	return botUserID == domain.StickersBotUserID || botUserID == domain.BotFatherUserID || botUserID == domain.PremiumBotUserID
 }
 
 // EnsureBuiltinWebAppSecret gives a built-in mini app bot a random token

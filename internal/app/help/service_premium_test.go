@@ -57,7 +57,7 @@ func TestAppConfigPremiumKeys(t *testing.T) {
 		t.Fatalf("fragment_prefixes = %#v, want [\"888\"]", decoded["fragment_prefixes"])
 	}
 	wantNumbers := map[string]float64{
-		"giveaway_boosts_per_premium":               4,
+		"giveaway_boosts_per_premium":               5,
 		"giveaway_countries_max":                    10,
 		"giveaway_add_peers_max":                    10,
 		"giveaway_period_max":                       604800,
@@ -67,7 +67,7 @@ func TestAppConfigPremiumKeys(t *testing.T) {
 		"stargifts_pinned_to_top_limit":             6,
 		"about_length_limit_default":                70,
 		"about_length_limit_premium":                140,
-		"bot_verification_description_length_limit": 128,
+		"bot_verification_description_length_limit": domain.MaxCustomVerificationDescriptionLength,
 		"dialogs_pinned_limit_default":              5,
 		"dialogs_pinned_limit_premium":              10,
 		"dialogs_folder_pinned_limit_default":       100,
@@ -108,6 +108,9 @@ func TestAppConfigPremiumKeys(t *testing.T) {
 		if _, ok := decoded[forbidden]; ok {
 			t.Errorf("appConfig 不应包含 %q", forbidden)
 		}
+	}
+	if got := decoded["premium_bot_username"]; got != domain.PremiumBotUser().Username {
+		t.Errorf("premium bot = %v, want %q", got, domain.PremiumBotUser().Username)
 	}
 }
 

@@ -53,8 +53,11 @@ func NewStarGiftUpgradeStore(db sqlcgen.DBTX, messages *MessageStore, opts ...St
 func (s *StarGiftUpgradeStore) GrantUniqueStarGift(ctx context.Context, req domain.AdminStarGiftGrant) (domain.AdminStarGiftGrantResult, error) {
 	req.CommandKey = strings.TrimSpace(req.CommandKey)
 	req.Message = strings.TrimSpace(req.Message)
+	if !req.Upgrade {
+		return s.grantRegularStarGift(ctx, req)
+	}
 	if s == nil || s.db == nil || s.messages == nil || req.SenderID != domain.OfficialSystemUserID ||
-		req.Recipient.Type != domain.PeerTypeUser || req.Recipient.ID <= 0 || req.GiftID <= 0 || !req.Upgrade ||
+		req.Recipient.Type != domain.PeerTypeUser || req.Recipient.ID <= 0 || req.GiftID <= 0 ||
 		req.CommandKey == "" || len(req.CommandKey) > 256 || req.Date <= 0 || len([]rune(req.Message)) > 128 ||
 		req.ModelAttributeID < 0 || req.PatternAttributeID < 0 || req.BackdropAttributeID < 0 {
 		return domain.AdminStarGiftGrantResult{}, domain.ErrStarGiftCollectibleInvalid
@@ -85,6 +88,9 @@ func (s *StarGiftUpgradeStore) GrantUniqueStarGift(ctx context.Context, req doma
 	var result domain.AdminStarGiftGrantResult
 	hooks := privateSendTxHooks{
 		afterAllocate: func(ctx context.Context, tx pgx.Tx, send *domain.SendPrivateTextRequest, senderBoxID, recipientBoxID int) error {
+			if err := validateStarGiftPurchaseRecipient(ctx, tx, req.Recipient); err != nil {
+				return err
+			}
 			ownerMessageID := recipientBoxID
 			if req.SenderID == req.Recipient.ID {
 				ownerMessageID = senderBoxID
@@ -1047,7 +1053,7 @@ func resolveCollectibleAttribute(ctx context.Context, tx pgx.Tx, table string, r
 	}
 	var ok bool
 	if err := tx.QueryRow(ctx, fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s
-WHERE id=$1 AND collectible_revision_id=$2 AND rarity_kind='permille' AND rarity_permille > 0%s)`, table, extra),
+WHERE id=$1 AND collectible_revision_id=$2 AND (rarity_kind<>'permille' OR rarity_permille > 0)%s)`, table, extra),
 		explicitID, revisionID).Scan(&ok); err != nil {
 		return 0, fmt.Errorf("validate collectible attribute: %w", err)
 	}

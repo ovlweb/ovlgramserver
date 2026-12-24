@@ -6,6 +6,7 @@ import (
 
 	"github.com/owpengram/owpengram-td/clock"
 	"github.com/owpengram/owpengram-td/tg"
+	"github.com/owpengram/owpengram-td/tgerr"
 	"go.uber.org/zap/zaptest"
 
 	appusers "telesrv/internal/app/users"
@@ -16,6 +17,15 @@ import (
 // stubPremiumPlans is the minimum PremiumService the gift-code storefront
 // needs: just a plan catalog.
 type stubPremiumPlans struct{ plans []domain.PremiumPlan }
+
+type premiumInvoiceMessages struct {
+	MessagesService
+	message domain.Message
+}
+
+func (s *premiumInvoiceMessages) GetMessages(context.Context, int64, []int) (domain.MessageList, error) {
+	return domain.MessageList{Messages: []domain.Message{s.message}}, nil
+}
 
 func (s *stubPremiumPlans) BotUserID() int64 { return domain.PremiumBotUser().ID }
 func (s *stubPremiumPlans) Plans(context.Context) ([]domain.PremiumPlan, error) {
@@ -34,6 +44,40 @@ func (s *stubPremiumPlans) IssuePaymentForm(_ context.Context, form domain.Premi
 }
 func (s *stubPremiumPlans) Purchase(context.Context, domain.PremiumPurchaseRequest) (domain.PremiumPurchaseResult, error) {
 	return domain.PremiumPurchaseResult{}, nil
+}
+
+func TestDesktopPremiumPromoAndBotInvoice(t *testing.T) {
+	const viewer = int64(1000000031)
+	bot := domain.PremiumBotUser()
+	peer := domain.Peer{Type: domain.PeerTypeUser, ID: bot.ID}
+	plan := domain.PremiumPlan{Months: 3, DurationDays: 90, AmountStars: 300, Version: 2, Label: "3 months", Enabled: true}
+	messages := &premiumInvoiceMessages{message: domain.Message{
+		ID: 19, Peer: peer, From: peer,
+		Media: &domain.MessageMedia{Kind: domain.MessageMediaKindInvoice, PremiumInvoice: &domain.PremiumInvoice{
+			Kind: domain.PremiumPurchaseSelf, Months: plan.Months, AmountStars: 250, PlanVersion: 1,
+		}},
+	}}
+	r := New(Config{}, Deps{
+		Users:   mapUsersService{users: map[int64]domain.User{viewer: {ID: viewer}, bot.ID: bot}},
+		Premium: &stubPremiumPlans{plans: []domain.PremiumPlan{plan}}, Messages: messages,
+	}, zaptest.NewLogger(t), clock.System)
+	ctx := WithClientInfo(WithUserID(context.Background(), viewer), ClientInfo{Type: ClientTypeTDesktop})
+	promo, err := r.onHelpGetPremiumPromo(ctx)
+	if err != nil || len(promo.PeriodOptions) != 1 || len(promo.Users) != 1 {
+		t.Fatalf("Desktop promo = %#v, err=%v", promo, err)
+	}
+	if option := promo.PeriodOptions[0]; option.Currency != tdesktopPremiumPromoCurrency || option.Amount != plan.AmountStars*100 {
+		t.Fatalf("Desktop price = %#v", option)
+	}
+	request := &tg.InputInvoiceMessage{Peer: &tg.InputPeerUser{UserID: bot.ID, AccessHash: bot.AccessHash}, MsgID: 19}
+	invoice, err := r.resolvePremiumInvoice(ctx, viewer, request)
+	if err != nil || invoice.AmountStars != plan.AmountStars || invoice.PlanVersion != plan.Version {
+		t.Fatalf("checkout invoice = %#v, err=%v", invoice, err)
+	}
+	messages.message.From = domain.Peer{Type: domain.PeerTypeUser, ID: viewer}
+	if _, err := r.resolvePremiumInvoice(ctx, viewer, request); !tgerr.Is(err, "INVOICE_INVALID") {
+		t.Fatalf("invoice with incorrect sender = %v", err)
+	}
 }
 
 // TestPremiumGiftCodeOptionsAreHiddenFromAndroid pins the crash fix: DrKLO's

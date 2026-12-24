@@ -1,10 +1,11 @@
 /* @PremiumBot mini app: Premium status, plans, Stars, and the free monthly
    claim. Buying posts the plan's invoice into the chat with the bot (the
    same invoice /premium sends); the payment itself happens there. */
-(function () {
+(async function () {
   'use strict';
 
   var app = window.MiniApp;
+  const tr=await window.appTranslator(app.initData,"../locale");
   var ui = window.UI;
   var h = ui.h;
   var API = '../api/premium/';
@@ -19,7 +20,7 @@
   function loadState() { return call('GET', 'state').then(function (s) { state = s; return s; }); }
   function fail(err) {
     app.HapticFeedback.notificationOccurred('error');
-    return app.showAlert((err && err.message) || 'Something went wrong. Please try again.');
+    return app.showAlert((err && err.message) || tr('Something went wrong. Please try again.'));
   }
   function stars(n) { return n + ' ' + STARS; }
   function planLabel(p) { return p.label || ui.plural(p.months, 'month', 'months'); }
@@ -85,43 +86,43 @@
       root.appendChild(starArt());
       var active = s.premium.active;
       root.appendChild(h('div', { class: 'hero' }, [
-        h('div', { class: 'hero-title', text: active ? PREMIUM + ' is active' : PREMIUM }),
+        h('div', { class: 'hero-title', text: active ? PREMIUM + tr(' is active') : PREMIUM }),
         h('p', { class: 'hero-sub', text: active
-          ? 'Your subscription is active until ' + ui.formatDate(s.premium.until) + '. Manage it in the chat with @' + BOT + '.'
-          : 'Higher limits, larger uploads, AI tools and more. All prices are in ' + STARS + '.' })
+          ? tr('Your subscription is active until ') + ui.formatDate(s.premium.until) + tr('. Manage it in the chat with @') + BOT + '.'
+          : tr('Higher limits, larger uploads, AI tools and more. All prices are in ') + STARS + '.' })
       ]));
       if (active) {
         var latest = (s.history || []).filter(function (e) { return e.status === 'active'; })[0];
         root.appendChild(ui.list([ui.row({
           avatar: h('span', { class: 'tile-icon g-violet' }, ui.icon('star', '')),
-          title: 'Subscription', value: latest ? ui.plural(latest.months, 'month', 'months') : '', chevron: true,
+          title: tr('Subscription'), value: latest ? ui.plural(latest.months, 'month', 'months') : '', chevron: true,
           onclick: function () { ui.push(subscription, {}); }
         })]));
       } else {
         root.appendChild(h('button', {
-          class: 'btn block', type: 'button', text: s.plans.length ? 'Get Premium' : 'Plans unavailable', disabled: !s.plans.length,
+          class: 'btn block', type: 'button', text: s.plans.length ? tr('Get Premium') : tr('Plans unavailable'), disabled: !s.plans.length,
           onclick: function () { ui.push(plans, {}); }
         }));
       }
-      var tiles = [tile('gift', 'g-pink', 'Gift Premium', 'To a friend', function () { ui.push(giftPremium, {}); })];
+      var tiles = [tile('gift', 'g-pink', tr('Gift Premium'), tr('To a friend'), function () { ui.push(giftPremium, {}); })];
       if (s.stars.available) {
-        tiles.push(tile('star', 'g-orange', 'Buy ' + STARS, 'Balance: ' + s.stars.balance, function () { ui.push(buyStars, {}); }));
-        tiles.push(tile('users', 'g-green', 'Gift ' + STARS, 'To a friend', function () { ui.push(giftStars, {}); }));
+        tiles.push(tile('star', 'g-orange', tr('Buy ') + STARS, tr('Balance: ') + s.stars.balance, function () { ui.push(buyStars, {}); }));
+        tiles.push(tile('users', 'g-green', tr('Gift ') + STARS, tr('To a friend'), function () { ui.push(giftStars, {}); }));
       }
       if (s.claim.available) {
-        tiles.push(tile('sparkle', 'g-violet', 'Free ' + STARS, '+' + s.claim.amount + ' every month', claim));
+        tiles.push(tile('sparkle', 'g-violet', tr('Free ') + STARS, '+' + s.claim.amount + tr(' every month'), claim));
       } else {
-        tiles.push(tile('clock', 'g-blue', 'History', 'Your purchases', function () { ui.push(history, {}); }));
+        tiles.push(tile('clock', 'g-blue', tr('History'), tr('Your purchases'), function () { ui.push(history, {}); }));
       }
       root.appendChild(h('div', { class: 'tiles' }, tiles));
       var strip = h('div', { class: 'features-strip' }, (s.features || []).slice(0, 8).map(featureIcon));
       root.appendChild(h('button', { class: 'features-card', type: 'button', onclick: function () { ui.push(features, {}); } }, [
-        h('div', { class: 'features-head' }, [h('span', { class: 'grow', text: 'Premium features' }), ui.icon('chevron', 'row-chevron')]),
+        h('div', { class: 'features-head' }, [h('span', { class: 'grow', text: tr('Premium features') }), ui.icon('chevron', 'row-chevron')]),
         strip
       ]));
       if (s.claim.available) {
         root.appendChild(h('div', { class: 'section-title' }));
-        root.appendChild(ui.list([ui.row({ icon: 'clock', title: 'Purchase History', value: s.history.length ? String(s.history.length) : '', chevron: true, onclick: function () { ui.push(history, {}); } })]));
+        root.appendChild(ui.list([ui.row({ icon: 'clock', title: tr('Purchase History'), value: s.history.length ? String(s.history.length) : '', chevron: true, onclick: function () { ui.push(history, {}); } })]));
       }
     });
   }
@@ -131,10 +132,10 @@
   function plans(root) {
     ui.load(root, loadState, function (s) {
       root.appendChild(starArt());
-      root.appendChild(ui.hero(null, s.premium.active ? 'Extend Premium' : 'Get ' + PREMIUM,
-        s.premium.active ? 'The new period starts when the current one ends.' : 'Choose a plan. Prices are in ' + STARS + '.'));
+      root.appendChild(ui.hero(null, s.premium.active ? tr('Extend Premium') : tr('Get ') + PREMIUM,
+        s.premium.active ? tr('The new period starts when the current one ends.') : tr('Choose a plan. Prices are in ') + STARS + '.'));
       if (!s.plans.length) {
-        root.appendChild(ui.note('Premium plans are not available right now. Please try again later.'));
+        root.appendChild(ui.note(tr('Premium plans are not available right now. Please try again later.')));
         return;
       }
       var selected = s.plans[s.plans.length - 1];
@@ -149,20 +150,20 @@
       });
       function paint() {
         rows.forEach(function (r) { r.classList.toggle('selected', r.plan === selected); });
-        app.MainButton.setText('Subscribe for ' + stars(selected.stars));
+        app.MainButton.setText(tr('Subscribe for ') + stars(selected.stars));
       }
       root.appendChild(ui.list(rows));
-      var bal = s.stars.available ? ' Your balance: ' + stars(s.stars.balance) + '.' : '';
-      root.appendChild(ui.note('We post the invoice in the chat with @' + BOT + ' and you confirm the payment there.' + bal));
-      ui.mainButton('Subscribe', function () {
+      var bal = s.stars.available ? tr(' Your balance: ') + stars(s.stars.balance) + '.' : '';
+      root.appendChild(ui.note(tr('We post the invoice in the chat with @') + BOT + tr(' and you confirm the payment there.') + bal));
+      ui.mainButton(tr('Subscribe'), function () {
         ui.busy(true);
         call('POST', 'invoice', { months: selected.months }).then(function () {
           ui.busy(false);
           app.HapticFeedback.notificationOccurred('success');
           return app.showPopup({
-            title: 'Invoice sent',
-            message: 'The invoice for ' + planLabel(selected) + ' is in the chat with @' + BOT + '. Tap “Pay” there to complete the purchase.',
-            buttons: [{ id: 'chat', type: 'default', text: 'Go to Chat' }]
+            title: tr('Invoice sent'),
+            message: tr('The invoice for ') + planLabel(selected) + tr(' is in the chat with @') + BOT + tr('. Tap “Pay” there to complete the purchase.'),
+            buttons: [{ id: 'chat', type: 'default', text: tr('Go to Chat') }]
           }).then(function () { app.close(); });
         }, function (err) { ui.busy(false); fail(err); });
       });
@@ -177,43 +178,43 @@
     if (!s) { ui.replace(home, {}); return; }
     var latest = (s.history || []).filter(function (e) { return e.status === 'active'; })[0];
     root.appendChild(starArt());
-    root.appendChild(ui.hero(null, latest ? ui.plural(latest.months, 'month', 'months') + ' of Premium' : PREMIUM,
-      s.premium.active ? 'Valid until ' + ui.formatDate(s.premium.until) + '.' : 'Premium is not active.'));
-    root.appendChild(h('p', { class: 'hero-sub center', text: 'Manage your subscription in the chat with @' + BOT + ': /status, /history, /premium.' }));
-    ui.mainButton('Extend Premium', function () { ui.push(plans, {}); });
+    root.appendChild(ui.hero(null, latest ? ui.plural(latest.months, 'month', 'months') + tr(' of Premium') : PREMIUM,
+      s.premium.active ? tr('Valid until ') + ui.formatDate(s.premium.until) + '.' : tr('Premium is not active.')));
+    root.appendChild(h('p', { class: 'hero-sub center', text: tr('Manage your subscription in the chat with @') + BOT + ': /status, /history, /premium.' }));
+    ui.mainButton(tr('Extend Premium'), function () { ui.push(plans, {}); });
   }
 
   /* ---------- gifts and Stars ---------- */
 
   function giftPremium(root) {
-    root.appendChild(ui.hero('gift', 'Gift Premium',
-      'Open the profile of the person you want to surprise and choose “Gift Premium”, or go to Settings → ' + PREMIUM + ' → Gift Premium. You pick the recipient and pay there.'));
+    root.appendChild(ui.hero('gift', tr('Gift Premium'),
+      tr('Open the profile of the person you want to surprise and choose “Gift Premium”, or go to Settings → ') + PREMIUM + tr(' → Gift Premium. You pick the recipient and pay there.')));
     var s = state;
     if (s && s.plans.length) {
-      root.appendChild(ui.sectionTitle('Prices'));
+      root.appendChild(ui.sectionTitle(tr('Prices')));
       root.appendChild(ui.list(s.plans.map(function (p) {
         return ui.row({ title: planLabel(p), right: h('span', { class: 'price', text: stars(p.stars) }) });
       })));
-      root.appendChild(ui.note('The gift is paid from your ' + STARS + ' balance.'));
+      root.appendChild(ui.note(tr('The gift is paid from your ') + STARS + ' balance.'));
     }
-    ui.mainButton('Got It', function () { ui.pop(); });
+    ui.mainButton(tr('Got It'), function () { ui.pop(); });
   }
 
   function giftStars(root) {
-    root.appendChild(ui.hero('users', 'Gift ' + STARS,
-      'Go to Settings → My ' + STARS + ' → Gift ' + STARS + ' and pick a contact, or open the person’s profile and send them a gift. You confirm the payment there.'));
-    ui.mainButton('Got It', function () { ui.pop(); });
+    root.appendChild(ui.hero('users', tr('Gift ') + STARS,
+      tr('Go to Settings → My ') + STARS + tr(' → Gift ') + STARS + tr(' and pick a contact, or open the person’s profile and send them a gift. You confirm the payment there.')));
+    ui.mainButton(tr('Got It'), function () { ui.pop(); });
   }
 
   function buyStars(root) {
     var s = state;
-    root.appendChild(ui.hero('star', STARS, 'Use ' + STARS + ' to buy Premium, send gifts and pay bots.'));
+    root.appendChild(ui.hero('star', STARS, tr('Use ') + STARS + tr(' to buy Premium, send gifts and pay bots.')));
     if (s && s.stars.available) {
       root.appendChild(h('div', { class: 'big-number', text: String(s.stars.balance) }));
-      root.appendChild(h('p', { class: 'hero-sub center', text: 'Your balance' }));
+      root.appendChild(h('p', { class: 'hero-sub center', text: tr('Your balance') }));
     }
-    root.appendChild(ui.note('To buy more, open Settings → My ' + STARS + ' and choose a package. The purchase happens in the app.'));
-    ui.mainButton('Got It', function () { ui.pop(); });
+    root.appendChild(ui.note(tr('To buy more, open Settings → My ') + STARS + tr(' and choose a package. The purchase happens in the app.')));
+    ui.mainButton(tr('Got It'), function () { ui.pop(); });
   }
 
   function claim() {
@@ -221,12 +222,12 @@
       var next = res.next_at ? ui.formatDate(res.next_at) : '';
       if (res.outcome === 'granted') {
         app.HapticFeedback.notificationOccurred('success');
-        app.showAlert('You claimed ' + stars(res.amount) + '! Your balance is now ' + res.balance + '.' + (next ? ' Next claim on ' + next + '.' : ''));
+        app.showAlert(tr('You claimed ') + stars(res.amount) + tr('! Your balance is now ') + res.balance + '.' + (next ? tr(' Next claim on ') + next + '.' : ''));
       } else if (res.outcome === 'already_claimed') {
         app.HapticFeedback.notificationOccurred('warning');
-        app.showAlert('You already claimed your free ' + STARS + '.' + (next ? ' Next claim on ' + next + '.' : ''));
+        app.showAlert(tr('You already claimed your free ') + STARS + '.' + (next ? tr(' Next claim on ') + next + '.' : ''));
       } else {
-        app.showAlert('The free ' + STARS + ' claim is not available for this account right now.');
+        app.showAlert(tr('The free ') + STARS + tr(' claim is not available for this account right now.'));
       }
       ui.render();
     }, fail);
@@ -234,14 +235,14 @@
 
   /* ---------- history and features ---------- */
 
-  var SOURCES = { purchase: 'Purchase', gift: 'Gift', admin: 'Granted by the server' };
-  var STATUSES = { active: 'Active', expired: 'Expired', revoked: 'Revoked', refunded: 'Refunded' };
+  var SOURCES = { purchase: tr('Purchase'), gift: tr('Gift'), admin: tr('Granted by the server') };
+  var STATUSES = { active: tr('Active'), expired: tr('Expired'), revoked: tr('Revoked'), refunded: tr('Refunded') };
 
   function history(root) {
     ui.load(root, loadState, function (s) {
-      root.appendChild(ui.hero('clock', 'Purchase History', 'Your latest Premium periods.'));
+      root.appendChild(ui.hero('clock', tr('Purchase History'), tr('Your latest Premium periods.')));
       if (!s.history.length) {
-        root.appendChild(ui.note('You have no Premium purchases yet.'));
+        root.appendChild(ui.note(tr('You have no Premium purchases yet.')));
         return;
       }
       root.appendChild(ui.list(s.history.map(function (e) {
@@ -256,11 +257,11 @@
 
   function features(root) {
     ui.load(root, function () { return state ? Promise.resolve(state) : loadState(); }, function (s) {
-      root.appendChild(ui.hero('star', 'Premium features', 'What ' + PREMIUM + ' adds on this server.'));
+      root.appendChild(ui.hero('star', tr('Premium features'), tr('What ') + PREMIUM + tr(' adds on this server.')));
       root.appendChild(ui.list((s.features || []).map(function (f) {
         return ui.row({ avatar: featureIcon(f), title: f.title, sub: f.text });
       })));
-      ui.mainButton(s.premium.active ? 'Got It' : 'Get Premium', function () {
+      ui.mainButton(s.premium.active ? tr('Got It') : tr('Get Premium'), function () {
         if (s.premium.active) ui.pop(); else ui.push(plans, {});
       });
     });
@@ -277,6 +278,6 @@
     ui.push(screens[sp], {});
   }
   if (!app.initData) {
-    document.getElementById('app').prepend(ui.note('Open this mini app from the chat with @' + BOT + '.', 'warn'));
+    document.getElementById('app').prepend(ui.note(tr('Open this mini app from the chat with @') + BOT + '.', 'warn'));
   }
 })();

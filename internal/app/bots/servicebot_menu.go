@@ -58,15 +58,6 @@ func (t *menuText) italic(s string)  { t.styled(s, domain.MessageEntityItalic) }
 func (t *menuText) code(s string)    { t.styled(s, domain.MessageEntityCode) }
 func (t *menuText) mention(s string) { t.styled(s, domain.MessageEntityMention) }
 
-// link adds s as a text link to rawURL.
-func (t *menuText) link(s, rawURL string) {
-	start := t.off
-	t.plain(s)
-	if t.off > start {
-		t.ents = append(t.ents, domain.MessageEntity{Type: domain.MessageEntityTextURL, Offset: start, Length: t.off - start, URL: rawURL})
-	}
-}
-
 func (t *menuText) reply(markup *domain.MessageReplyMarkup) botReply {
 	return botReply{Text: t.b.String(), Entities: append([]domain.MessageEntity(nil), t.ents...), ReplyMarkup: markup}
 }
@@ -130,6 +121,7 @@ func (s *Service) editServiceBotMenu(ctx context.Context, botUserID, userID int6
 	if time.Unix(int64(current.Date), 0).Before(now.Add(-serviceBotMenuEditMaxAge)) {
 		return false
 	}
+	page = localizedReply(ctx, botUserID, page)
 	markup := page.ReplyMarkup
 	if err := domain.ValidateReplyMarkup(markup); err != nil {
 		s.log.Error("service bot menu: invalid menu markup", zap.Int64("bot_user_id", botUserID), zap.Int64("user_id", userID), zap.Error(err))
@@ -166,4 +158,11 @@ func equalMenuEntities(a, b []domain.MessageEntity) bool {
 		return true
 	}
 	return reflect.DeepEqual(a, b)
+}
+func (t *menuText) link(s, rawURL string) {
+	start := t.off
+	t.plain(s)
+	if t.off > start {
+		t.ents = append(t.ents, domain.MessageEntity{Type: domain.MessageEntityTextURL, Offset: start, Length: t.off - start, URL: rawURL})
+	}
 }

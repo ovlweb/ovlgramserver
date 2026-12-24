@@ -130,7 +130,17 @@ func tgChannelDifference(viewerUserID int64, diff domain.ChannelDifference) tg.U
 			Users:    tgUsersForViewer(viewerUserID, diff.Users),
 		}
 	}
-	if len(diff.Events) == 0 && len(diff.NewMessages) == 0 && len(diff.OtherUpdates) == 0 {
+	// Read receipts do not advance channel pts. A device that missed the
+	// live push still needs its own saved outbox cursor on reconnect.
+	readMax := 0
+	if diff.Final && diff.Channel.Megagroup && diff.Self.Status == domain.ChannelMemberActive && viewerUserID > 0 && diff.Self.UserID == viewerUserID {
+		readMax = diff.Self.ReadOutboxMaxID
+		if diff.Dialog.UserID == viewerUserID && diff.Dialog.ChannelID == diff.Channel.ID {
+			readMax = max(readMax, diff.Dialog.ReadOutboxMaxID)
+		}
+		readMax = min(readMax, diff.Channel.TopMessageID)
+	}
+	if readMax <= 0 && len(diff.Events) == 0 && len(diff.NewMessages) == 0 && len(diff.OtherUpdates) == 0 {
 		return &tg.UpdatesChannelDifferenceEmpty{
 			Final:   diff.Final,
 			Pts:     diff.Pts,
@@ -155,6 +165,9 @@ func tgChannelDifference(viewerUserID int64, diff domain.ChannelDifference) tg.U
 		if update := tgChannelUpdate(viewerUserID, event); update != nil {
 			updates = append(updates, update)
 		}
+	}
+	if readMax > 0 {
+		updates = append(updates, &tg.UpdateReadChannelOutbox{ChannelID: diff.Channel.ID, MaxID: readMax})
 	}
 	chats := tgChannelDifferenceChats(viewerUserID, diff)
 	users := tgUsersForViewer(viewerUserID, diff.Users)

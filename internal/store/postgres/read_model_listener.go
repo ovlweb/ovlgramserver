@@ -435,9 +435,17 @@ func (l *ReadModelChangeListener) handlePayload(payload string) {
 			// caches until unrelated LRU pressure removes them.
 			if l.caches.UserProjectionFacts != nil {
 				l.caches.UserProjectionFacts.InvalidateAccountFreezeFact(evt.PeerID)
+				store.InvalidateCollectiblePhoneFact(l.caches.UserProjectionFacts, evt.PeerID)
 			}
 			if l.caches.PeerIdentities != nil {
 				l.caches.PeerIdentities.InvalidatePeerIdentityReadModel(domain.Peer{Type: domain.PeerTypeUser, ID: evt.PeerID})
+			}
+		}
+	case "user_collectible_phone":
+		if evt.PeerType == "user" && evt.PeerID != 0 {
+			store.InvalidateCollectiblePhoneFact(l.caches.UserProjectionFacts, evt.PeerID)
+			if l.caches.RPCProjections != nil {
+				l.caches.RPCProjections.InvalidateRPCProjectionReadModelForUser(evt.PeerID)
 			}
 		}
 	case "user_base":

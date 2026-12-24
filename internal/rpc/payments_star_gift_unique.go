@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
+	"sync/atomic"
 
 	"github.com/owpengram/owpengram-td/tg"
 
@@ -378,6 +380,30 @@ func tgStarGiftAttributeRarity(attribute domain.StarGiftCollectibleAttribute) tg
 	}
 }
 
+// The desktop client checks starsForResale even for GRAM-only sales.
+var giftStarsPerPack atomic.Int64
+
+func ConfigureGiftDisplayRate(stars int64) { giftStarsPerPack.Store(stars) }
+
+func giftDisplayAmounts(price domain.StarGiftAmount) []tg.StarsAmountClass {
+	if price.Currency != domain.StarGiftCurrencyTON || price.Amount <= 0 {
+		return []tg.StarsAmountClass{tgStarGiftAmount(price)}
+	}
+	rate := giftStarsPerPack.Load()
+	if rate <= 0 {
+		rate = 20
+	}
+	// This is a display equivalent only. Settlement checks the original currency.
+	n := new(big.Int).Mul(big.NewInt(price.Amount), big.NewInt(rate))
+	n.Add(n, big.NewInt(5_000_000_000))
+	n.Quo(n, big.NewInt(10_000_000_000))
+	stars := int64(1)
+	if n.IsInt64() {
+		stars = max(stars, n.Int64())
+	}
+	return []tg.StarsAmountClass{&tg.StarsAmount{Amount: stars}, tgStarGiftAmount(price)}
+}
+
 func tgUniqueStarGift(unique domain.UniqueStarGift) *tg.StarGiftUnique {
 	attributes := []tg.StarGiftAttributeClass{
 		tgStarGiftAttribute(unique.Model),
@@ -414,7 +440,8 @@ func tgUniqueStarGift(unique domain.UniqueStarGift) *tg.StarGiftUnique {
 		out.SetGiftAddress(unique.GiftAddress)
 	}
 	if unique.ResellAmount != nil {
-		out.SetResellAmount([]tg.StarsAmountClass{tgStarGiftAmount(*unique.ResellAmount)})
+		out.ResaleTonOnly = unique.ResellAmount.Currency == domain.StarGiftCurrencyTON
+		out.SetResellAmount(giftDisplayAmounts(*unique.ResellAmount))
 	}
 	if peer := tgPeer(unique.ReleasedBy); peer != nil {
 		out.SetReleasedBy(peer)

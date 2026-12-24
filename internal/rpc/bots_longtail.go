@@ -125,6 +125,7 @@ func (r *Router) onBotsReorderUsernames(ctx context.Context, req *tg.BotsReorder
 	if err := r.reorderRegistryUsernames(ctx, peer, req.Order); err != nil {
 		return false, err
 	}
+	r.NotifyBotProfileChanged(ctx, bot.ID)
 	return true, nil
 }
 
@@ -147,6 +148,7 @@ func (r *Router) onBotsToggleUsername(ctx context.Context, req *tg.BotsToggleUse
 	if err := r.toggleRegistryUsername(ctx, peer, req.Username, req.Active); err != nil {
 		return false, err
 	}
+	r.NotifyBotProfileChanged(ctx, bot.ID)
 	return true, nil
 }
 

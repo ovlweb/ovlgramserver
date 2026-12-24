@@ -34,8 +34,11 @@ func TestEnsureBuiltinWebAppSecret(t *testing.T) {
 		t.Fatal("stored secret differs from the token")
 	}
 	// Only the built-in mini app bots qualify.
-	if _, err := svc.EnsureBuiltinWebAppSecret(ctx, domain.StickersBotUserID); err == nil {
-		t.Fatal("ensure on @Stickers succeeded")
+	if _, err := svc.EnsureBuiltinWebAppSecret(ctx, domain.StickersBotUserID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EnsureBuiltinWebAppSecret(ctx, domain.ChatBotUserID); err == nil {
+		t.Fatal("unexpected mini app token for Mildly")
 	}
 }
 

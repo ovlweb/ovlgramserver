@@ -1214,8 +1214,8 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("premium.getMyBoosts: %v", err)
 	}
-	if len(myBoosts.MyBoosts) != 1 || myBoosts.MyBoosts[0].Slot != domain.DefaultPremiumBoostSlotID || myBoosts.MyBoosts[0].Date != 0 || myBoosts.MyBoosts[0].Expires != 0 {
-		t.Fatalf("premium.getMyBoosts = %+v, want one free base slot", myBoosts)
+	if len(myBoosts.MyBoosts) != 5 || myBoosts.MyBoosts[0].Slot != domain.DefaultPremiumBoostSlotID || myBoosts.MyBoosts[0].Date != 0 || myBoosts.MyBoosts[0].Expires != 0 {
+		t.Fatalf("premium.getMyBoosts = %+v, want four free base slots", myBoosts)
 	}
 	if _, ok := myBoosts.MyBoosts[0].GetPeer(); ok || len(myBoosts.Chats) != 0 || len(myBoosts.Users) != 0 {
 		t.Fatalf("premium.getMyBoosts free slot refs = %+v, want no peer refs", myBoosts)
@@ -1228,8 +1228,8 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("premium.applyBoost: %v", err)
 	}
-	if len(applied.MyBoosts) != 1 {
-		t.Fatalf("premium.applyBoost = %+v, want assigned base slot", applied)
+	if len(applied.MyBoosts) != 5 {
+		t.Fatalf("premium.applyBoost = %+v, want five slots including the assigned slot", applied)
 	}
 	appliedPeer, ok := applied.MyBoosts[0].GetPeer()
 	if !ok {
@@ -1242,7 +1242,7 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("premium.getBoostsStatus after apply: %v", err)
 	}
-	if boostStatusAfterApply.Boosts != 1 || !boostStatusAfterApply.MyBoost {
+	if boostStatusAfterApply.Level != 100 || boostStatusAfterApply.Boosts != 1 || !boostStatusAfterApply.MyBoost {
 		t.Fatalf("premium.getBoostsStatus after apply = %+v, want one self boost", boostStatusAfterApply)
 	}
 	if _, err := r.onPremiumApplyBoost(ownerCtx, applyReq); err == nil || !strings.Contains(err.Error(), "BOOST_NOT_MODIFIED") {
@@ -1254,7 +1254,7 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 		t.Fatalf("premium.applyBoost missing slots err = %v, want BOOSTS_EMPTY", err)
 	}
 	badSlotReq := &tg.PremiumApplyBoostRequest{Peer: inputPeerChannel(channel)}
-	badSlotReq.SetSlots([]int{2})
+	badSlotReq.SetSlots([]int{6})
 	if _, err := r.onPremiumApplyBoost(ownerCtx, badSlotReq); err == nil || !strings.Contains(err.Error(), "SLOTS_INVALID") {
 		t.Fatalf("premium.applyBoost unsupported slot err = %v, want SLOTS_INVALID", err)
 	}
@@ -1285,6 +1285,14 @@ func TestTDesktopPassiveChannelStubs(t *testing.T) {
 		t.Fatalf("premium.getBoostsList after apply: %v", err)
 	} else if boostedList.Count != 1 || len(boostedList.Boosts) != 1 || len(boostedList.Users) != 1 {
 		t.Fatalf("premium.getBoostsList after apply = %+v, want one boost and user", boostedList)
+	}
+	applyReq.SetSlots([]int{1, 2, 3, 4})
+	if _, err := r.onPremiumApplyBoost(ownerCtx, applyReq); err != nil {
+		t.Fatalf("apply the remaining boost slots with an already assigned slot: %v", err)
+	}
+	status, err := r.onPremiumGetBoostsStatus(ownerCtx, inputPeerChannel(channel))
+	if err != nil || status.Boosts != 4 || len(status.MyBoostSlots) != 4 {
+		t.Fatalf("four applied boosts: status=%+v err=%v", status, err)
 	}
 	if _, err := r.onMessagesAddChatUser(ownerCtx, &tg.MessagesAddChatUserRequest{
 		ChatID: channel.ID,

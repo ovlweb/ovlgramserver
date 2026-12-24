@@ -217,10 +217,8 @@ func (s *ChannelStore) EditChannelMessage(_ context.Context, req domain.EditChan
 			}
 		}
 		if msg.ReplyTo != nil && msg.ReplyTo.MessageID > 0 {
-			if target, ok := s.findMessageLocked(req.ChannelID, msg.ReplyTo.MessageID); ok {
-				if author := target.ReplyMentionUserID(); author != 0 {
-					keep[author] = struct{}{}
-				}
+			if target, ok := s.findMessageLocked(req.ChannelID, msg.ReplyTo.MessageID); ok && target.SenderUserID != 0 {
+				keep[target.SenderUserID] = struct{}{}
 			}
 		}
 		added := make([]int64, 0, len(req.MentionUserIDs))
@@ -259,7 +257,26 @@ func (s *ChannelStore) EditChannelMessage(_ context.Context, req domain.EditChan
 			}
 		}
 	}
+	var mirror *domain.EditChannelMessageResult
+	if ref := msg.Discussion; channel.Broadcast && ref != nil && ref.ChannelID == channel.LinkedChatID {
+		group := s.channels[ref.ChannelID]
+		if idx, ok := s.findMessageIndexLocked(group.ID, ref.MessageID); ok && group.Megagroup && group.LinkedChatID == channel.ID && !group.Deleted {
+			root := s.messages[group.ID][idx]
+			if !root.Deleted && root.Forward != nil && root.Forward.ChannelPost == msg.ID && root.Forward.From == (domain.Peer{Type: domain.PeerTypeChannel, ID: channel.ID}) {
+				snapshot := cloneChannelMessage(msg)
+				root.Body, root.Entities, root.Media, root.RichMessage, root.ReplyMarkup, root.EditDate = snapshot.Body, snapshot.Entities, snapshot.Media, snapshot.RichMessage, snapshot.ReplyMarkup, msg.EditDate
+				root.Pts = s.nextChannelPtsLocked(group.ID)
+				group.Pts = root.Pts
+				s.channels[group.ID] = group
+				s.messages[group.ID][idx] = root
+				update := domain.ChannelUpdateEvent{ChannelID: group.ID, Type: domain.ChannelUpdateEditMessage, Pts: root.Pts, PtsCount: 1, Date: root.EditDate, SenderUserID: req.UserID, Message: cloneChannelMessage(root)}
+				s.appendChannelEventLocked(update)
+				mirror = &domain.EditChannelMessageResult{Channel: group, Message: cloneChannelMessage(root), Event: cloneChannelEvent(update), Recipients: s.activeMemberIDsLocked(group.ID, 0, 0)}
+			}
+		}
+	}
 	return domain.EditChannelMessageResult{
+		Discussion:     mirror,
 		Channel:        channel,
 		Message:        cloneChannelMessage(msg),
 		Event:          cloneChannelEvent(event),

@@ -345,6 +345,50 @@ func TestRouterBuildOutboxUpdatesProjectsSenderPerViewerAndCaches(t *testing.T) 
 	}
 }
 
+func TestWalletBotProfileSurvivesMessageUpdates(t *testing.T) {
+	const viewer = int64(1000000002)
+	bot, _ := domain.SystemUserByID(domain.FragmentWalletBotUserID)
+	bot.FirstName = "Custom Wallet"
+	bot.PhotoID, bot.PhotoDCID = 9301, 2
+	users := &countingOutboxUsersService{users: map[int64]domain.User{bot.ID: bot}}
+	router := New(Config{}, Deps{Users: users}, zaptest.NewLogger(t), clock.System)
+	peer := domain.Peer{Type: domain.PeerTypeUser, ID: bot.ID}
+	message := domain.Message{
+		ID: 1, OwnerUserID: viewer, Peer: peer, From: peer, Date: 1700000300, Body: "Wallet", Pts: 1,
+	}
+	assertProfile := func(projected []tg.UserClass) {
+		t.Helper()
+		if len(projected) != 1 {
+			t.Fatalf("projected users = %v, want wallet bot", projected)
+		}
+		user, ok := projected[0].(*tg.User)
+		if !ok || user.FirstName != bot.FirstName {
+			t.Fatalf("projected user = %+v, want custom wallet name", projected[0])
+		}
+		photo, ok := user.Photo.(*tg.UserProfilePhoto)
+		if !ok || photo.PhotoID != bot.PhotoID {
+			t.Fatalf("projected avatar = %+v, want saved avatar", user.Photo)
+		}
+	}
+
+	ctx := context.Background()
+	assertProfile(router.usersForMessageUpdates(ctx, viewer, []domain.Message{message}))
+	event := domain.UpdateEvent{
+		UserID: viewer, Type: domain.UpdateEventNewMessage, Pts: 1, PtsCount: 1, Date: message.Date, Message: message,
+	}
+	updates, err := router.BuildOutboxUpdates(ctx, []OutboxUpdateRequest{{TargetUserID: viewer, Event: event}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertProfile(updates[0].Users)
+	projected, err := router.enrichPreparedUpdateEventsWithPeerCacheStrict(ctx, viewer, []domain.UpdateEvent{event}, newViewerPeerCache(router))
+	if err != nil {
+		t.Fatal(err)
+	}
+	difference := tgUpdatesDifference(viewer, domain.UpdateDifference{Events: projected})
+	assertProfile(difference.(*tg.UpdatesDifference).Users)
+}
+
 func TestRouterBuildOutboxUpdatesReplacesRawOnlyUserEnvelopeWithoutScalarFallback(t *testing.T) {
 	const (
 		senderUserID  = int64(1000000101)

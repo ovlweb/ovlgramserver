@@ -93,6 +93,8 @@ func TestCollectorBackfillSampleAndCalls(t *testing.T) {
 	auth(base+73, base+2, yesterday.Add(7*time.Hour), "tweb", "Linux aarch64", "Mozilla/5.0 (Linux; Android 10; K)", "2.3")
 	auth(base+74, base+3, yesterday.Add(20*time.Hour), "tdesktop", "macOS 15.1", "Mac mini", "7.4.1 arm64")
 
+	auth(base+75, base+1, now.Add(-time.Hour), "ios", "iOS 18.1", "iPhone", "12.9 (101)")
+
 	mustExec(t, pool, `INSERT INTO channels (id, access_hash, creator_user_id, title, date, megagroup, created_at) VALUES ($1, 1, $2, 'g', 0, true, $3)`,
 		base+50, base+1, now.Add(-time.Hour))
 	mustExec(t, pool, `INSERT INTO channels (id, access_hash, creator_user_id, title, date, broadcast, created_at) VALUES ($1, 1, $2, 'c', 0, true, $3)`,

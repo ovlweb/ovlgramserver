@@ -81,7 +81,8 @@ func detectStickerMaterialUploadMime(fileName string, data []byte) (string, bool
 	case ext == ".tgs" || (len(data) >= 2 && data[0] == 0x1f && data[1] == 0x8b):
 		return stickerMaterialMimeTGS, validTGSStickerData(data)
 	case ext == ".webp" || webp:
-		return stickerMaterialMimeWebP, webp
+		w, h := imageDimensions(data, 0, 0)
+		return stickerMaterialMimeWebP, webp && w > 0 && h > 0
 	case ext == ".json":
 		_, _, ok := lottieStickerDimensions(normalizeLottieStickerJSON(data))
 		return stickerMaterialMimeJSON, ok
@@ -107,7 +108,7 @@ func (s *Service) ValidateAdminAddStickerToSet(ctx context.Context, setID int64,
 	if err := adminStickerSetLocked(set); err != nil {
 		return err
 	}
-	if len(set.DocumentIDs) >= domain.MaxStickerSetItems {
+	if len(set.DocumentIDs) >= domain.StickerSetItemLimit(set.Kind) {
 		return domain.ErrStickerSetTooMuch
 	}
 	return validateStickerEmoji(strings.TrimSpace(emoji))
@@ -119,7 +120,7 @@ func (s *Service) ValidateAdminCreateStickerSet(ctx context.Context, title, shor
 	if err := validateStickerSetTitle(strings.TrimSpace(title)); err != nil {
 		return err
 	}
-	if kind != domain.StickerSetKindEmoji && kind != domain.StickerSetKindMasks && kind != "" {
+	if kind != domain.StickerSetKindEmoji && kind != domain.StickerSetKindMasks && kind != domain.StickerSetKindStickers && kind != "" {
 		return domain.ErrStickerSetTypeInvalid
 	}
 	normalizedShortName := normalizeStickerSetShortName(shortName)
@@ -152,7 +153,7 @@ func (s *Service) AdminAddStickerToSet(ctx context.Context, setID int64, item do
 	if err := adminStickerSetLocked(set); err != nil {
 		return domain.StickerSet{}, nil, err
 	}
-	if len(set.DocumentIDs) >= domain.MaxStickerSetItems {
+	if len(set.DocumentIDs) >= domain.StickerSetItemLimit(set.Kind) {
 		return domain.StickerSet{}, nil, domain.ErrStickerSetTooMuch
 	}
 	doc, err := s.loadStickerMaterialDocument(ctx, item.DocumentID, item.DocumentAccessHash)

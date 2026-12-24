@@ -9,10 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"telesrv/internal/admin"
 	"telesrv/internal/app/giftpack"
+	"telesrv/internal/app/giftpack/giftpacktest"
 	stargiftsapp "telesrv/internal/app/stargifts"
 	"telesrv/internal/domain"
-	"telesrv/internal/app/giftpack/giftpacktest"
 )
 
 type upgradeTestBlobs struct {
@@ -189,4 +190,61 @@ func TestStarGiftPrepaidUpgradeServiceMessageIsAuthoredByOwner(t *testing.T) {
 	if err != nil || !replay.Duplicate || replay.Unique.ID != result.Unique.ID {
 		t.Fatalf("replay = duplicate %v unique %d err %v, want the same collectible %d", replay.Duplicate, replay.Unique.ID, err, result.Unique.ID)
 	}
+
+	t.Run("admin grant from imported pack", func(t *testing.T) {
+		grantService := stargiftsapp.NewService(gifts, nil, 2, stargiftsapp.WithUpgradeStore(upgrades))
+		commands := admin.NewService(admin.Dependencies{Commands: NewAdminStore(pool), StarGifts: grantService})
+		channel, err := NewChannelStore(pool).CreateChannel(ctx, domain.CreateChannelRequest{
+			CreatorUserID: owner.ID, Title: "Admin gift channel", Broadcast: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		userPeer := domain.Peer{Type: domain.PeerTypeUser, ID: giver.ID}
+		channelPeer := domain.Peer{Type: domain.PeerTypeChannel, ID: channel.Channel.ID}
+		for _, tc := range []struct {
+			key      string
+			peer     domain.Peer
+			upgraded bool
+		}{
+			{key: "regular-user", peer: userPeer, upgraded: false},
+			{key: "collectible-user", peer: userPeer, upgraded: true},
+			{key: "regular-channel", peer: channelPeer, upgraded: false},
+		} {
+			t.Run(tc.key, func(t *testing.T) {
+				grant := admin.GiveStarGiftRequest{
+					CommandMeta: admin.CommandMeta{CommandID: "gift-pack-" + suffix + "-" + tc.key, Actor: "test", Reason: "test pack delivery"},
+					GiftID:      gift.ID, Upgrade: tc.upgraded, Message: tc.key,
+				}
+				if tc.peer.Type == domain.PeerTypeChannel {
+					grant.ChannelID = tc.peer.ID
+				} else {
+					grant.UserID = tc.peer.ID
+				}
+				for i := 0; i < 2; i++ {
+					if _, err := commands.GiveStarGift(ctx, grant); err != nil {
+						t.Fatalf("give gift: %v", err)
+					}
+				}
+				page, err := gifts.ListByOwner(ctx, tc.peer, false, "", 10)
+				if err != nil {
+					t.Fatal(err)
+				}
+				matches := 0
+				for _, saved := range page.Gifts {
+					if saved.Message != tc.key {
+						continue
+					}
+					matches++
+					if saved.FromUserID != domain.OfficialSystemUserID || saved.PaidStars != 0 ||
+						(saved.UniqueGiftID > 0) != tc.upgraded {
+						t.Fatalf("unexpected saved gift: %+v", saved)
+					}
+				}
+				if matches != 1 {
+					t.Fatalf("saved gifts after retry = %d, want 1", matches)
+				}
+			})
+		}
+	})
 }

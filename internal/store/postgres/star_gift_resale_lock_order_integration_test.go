@@ -3,15 +3,16 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"telesrv/internal/app/giftpack"
+	"telesrv/internal/app/giftpack/giftpacktest"
 	stargiftsapp "telesrv/internal/app/stargifts"
 	"telesrv/internal/domain"
-	"telesrv/internal/app/giftpack/giftpacktest"
 )
 
 // TestResaleListingAndPurchaseDoNotDeadlock is a regression/stress test for a
@@ -37,93 +38,9 @@ import (
 // reproduces a genuine Postgres "deadlock detected (SQLSTATE 40P01)" within
 // a handful of runs when the fix is reverted (verified by hand).
 func TestResaleListingAndPurchaseDoNotDeadlock(t *testing.T) {
-	pool := testPool(t)
+	pool, seller, buyer, ref, slug, lifecycle, now, suffix := resaleFixture(t)
 	ctx := context.Background()
-	suffix := randomSuffix(t)
-
-	users := NewUserStore(pool)
-	seller, err := users.Create(ctx, domain.User{AccessHash: 41, Phone: "+1778" + suffix + "41", FirstName: "Seller"})
-	if err != nil {
-		t.Fatalf("create seller: %v", err)
-	}
-	buyer, err := users.Create(ctx, domain.User{AccessHash: 42, Phone: "+1778" + suffix + "42", FirstName: "Buyer"})
-	if err != nil {
-		t.Fatalf("create buyer: %v", err)
-	}
-	sellerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: seller.ID}
-
-	gifts := NewStarGiftStore(pool)
-	svc := stargiftsapp.NewService(gifts, &upgradeTestBlobs{store: map[string][]byte{}}, 2)
-	manifest, assets, err := giftpacktest.PhonePack()
-	if err != nil {
-		t.Fatalf("phone pack: %v", err)
-	}
-	var phone giftpack.GiftSpec
-	for _, g := range manifest.Gifts {
-		if g.IDSlug == "phone" {
-			phone = g
-		}
-	}
-	phone.Title += " " + suffix
-	phone.Upgrade.SlugPrefix = "phone-lock-" + suffix
-	manifest.Gifts = []giftpack.GiftSpec{phone}
-	imported, err := giftpack.Import(ctx, svc, manifest, assets, giftpack.ImportOptions{})
-	if err != nil || len(imported.Gifts) != 1 || imported.Gifts[0].Status != "created" {
-		t.Fatalf("import upgradeable gift = %+v err %v", imported, err)
-	}
-	var gift domain.StarGift
-	catalog, err := svc.Catalog(ctx)
-	if err != nil {
-		t.Fatalf("catalog: %v", err)
-	}
-	for _, g := range catalog {
-		if g.ID == imported.Gifts[0].GiftID {
-			gift = g
-		}
-	}
-	if gift.ID == 0 || gift.UpgradeStars <= 0 {
-		t.Fatalf("imported gift = %+v, want an upgradeable catalog entry", gift)
-	}
-
-	now := int(time.Now().Unix())
-	stars := NewStarsStore(pool)
-	if _, _, err := stars.EnsureGrant(ctx, seller.ID, (gift.Stars+gift.UpgradeStars)*10, now); err != nil {
-		t.Fatalf("grant seller stars: %v", err)
-	}
-	if _, _, err := stars.EnsureGrant(ctx, buyer.ID, 100_000, now); err != nil {
-		t.Fatalf("grant buyer stars: %v", err)
-	}
-
-	messages := NewMessageStore(pool)
-	lifecycle := NewStarGiftLifecycleStore(pool, messages, 0)
-	charge := gift.Stars + gift.UpgradeStars
-	form, err := lifecycle.IssueStarGiftPurchaseForm(ctx, domain.StarGiftPurchaseForm{
-		BuyerUserID: seller.ID, To: sellerPeer, GiftID: gift.ID, RevisionID: gift.RevisionID,
-		IncludeUpgrade: true, ChargeStars: charge, IssuedAt: now, ExpiresAt: now + 600,
-	})
-	if err != nil {
-		t.Fatalf("issue purchase form: %v", err)
-	}
-	purchase, err := lifecycle.PurchaseStarGift(ctx, domain.StarGiftPurchaseRequest{
-		BuyerUserID: seller.ID, To: sellerPeer, GiftID: gift.ID, RevisionID: gift.RevisionID,
-		IncludeUpgrade: true, ChargeStars: charge, FormID: form.FormID,
-		CommandKey: fmt.Sprintf("purchase:%d", form.FormID), Date: now,
-	})
-	if err != nil {
-		t.Fatalf("seller self-purchase with prepaid upgrade: %v", err)
-	}
-
-	upgrades := NewStarGiftUpgradeStore(pool, messages)
-	upgradeResult, err := upgrades.UpgradeStarGift(ctx, domain.StarGiftUpgradeRequest{
-		UserID: seller.ID, Ref: domain.SavedStarGiftRef{Owner: sellerPeer, MsgID: purchase.Saved.MsgID},
-		RequirePrepaid: true, CommandKey: "upgrade-" + suffix, Date: now + 1,
-	})
-	if err != nil {
-		t.Fatalf("seller upgrade: %v", err)
-	}
-	ref := domain.SavedStarGiftRef{Owner: sellerPeer, MsgID: upgradeResult.Send.SenderMessage.ID}
-	slug := upgradeResult.Unique.Slug
-
+	_ = seller
 	// Seed a listing so the buyer side has something to race against from
 	// the first tick.
 	if _, err := lifecycle.SetStarGiftListing(ctx, domain.StarGiftListingRequest{
@@ -220,5 +137,123 @@ func TestResaleListingAndPurchaseDoNotDeadlock(t *testing.T) {
 	}
 	if len(buyerErrs) > 0 {
 		t.Fatalf("buyer purchase hit a Postgres deadlock: %v", buyerErrs)
+	}
+}
+
+func resaleFixture(t *testing.T) (*pgxpool.Pool, domain.User, domain.User, domain.SavedStarGiftRef, string, *StarGiftLifecycleStore, int, string) {
+	pool := testPool(t)
+	ctx := context.Background()
+	suffix := randomSuffix(t)
+
+	users := NewUserStore(pool)
+	seller, err := users.Create(ctx, domain.User{AccessHash: 41, Phone: "+1778" + suffix + "41", FirstName: "Seller"})
+	if err != nil {
+		t.Fatalf("create seller: %v", err)
+	}
+	buyer, err := users.Create(ctx, domain.User{AccessHash: 42, Phone: "+1778" + suffix + "42", FirstName: "Buyer"})
+	if err != nil {
+		t.Fatalf("create buyer: %v", err)
+	}
+	sellerPeer := domain.Peer{Type: domain.PeerTypeUser, ID: seller.ID}
+
+	gifts := NewStarGiftStore(pool)
+	svc := stargiftsapp.NewService(gifts, &upgradeTestBlobs{store: map[string][]byte{}}, 2)
+	manifest, assets, err := giftpacktest.PhonePack()
+	if err != nil {
+		t.Fatalf("phone pack: %v", err)
+	}
+	var phone giftpack.GiftSpec
+	for _, g := range manifest.Gifts {
+		if g.IDSlug == "phone" {
+			phone = g
+		}
+	}
+	phone.Title += " " + suffix
+	phone.Upgrade.SlugPrefix = "phone-lock-" + suffix
+	manifest.Gifts = []giftpack.GiftSpec{phone}
+	imported, err := giftpack.Import(ctx, svc, manifest, assets, giftpack.ImportOptions{})
+	if err != nil || len(imported.Gifts) != 1 || imported.Gifts[0].Status != "created" {
+		t.Fatalf("import upgradeable gift = %+v err %v", imported, err)
+	}
+	var gift domain.StarGift
+	catalog, err := svc.Catalog(ctx)
+	if err != nil {
+		t.Fatalf("catalog: %v", err)
+	}
+	for _, g := range catalog {
+		if g.ID == imported.Gifts[0].GiftID {
+			gift = g
+		}
+	}
+	if gift.ID == 0 || gift.UpgradeStars <= 0 {
+		t.Fatalf("imported gift = %+v, want an upgradeable catalog entry", gift)
+	}
+
+	now := int(time.Now().Unix())
+	stars := NewStarsStore(pool)
+	if _, _, err := stars.EnsureGrant(ctx, seller.ID, (gift.Stars+gift.UpgradeStars)*10, now); err != nil {
+		t.Fatalf("grant seller stars: %v", err)
+	}
+	if _, _, err := stars.EnsureGrant(ctx, buyer.ID, 100_000, now); err != nil {
+		t.Fatalf("grant buyer stars: %v", err)
+	}
+
+	messages := NewMessageStore(pool)
+	lifecycle := NewStarGiftLifecycleStore(pool, messages, 0)
+	charge := gift.Stars + gift.UpgradeStars
+	form, err := lifecycle.IssueStarGiftPurchaseForm(ctx, domain.StarGiftPurchaseForm{
+		BuyerUserID: seller.ID, To: sellerPeer, GiftID: gift.ID, RevisionID: gift.RevisionID,
+		IncludeUpgrade: true, ChargeStars: charge, IssuedAt: now, ExpiresAt: now + 600,
+	})
+	if err != nil {
+		t.Fatalf("issue purchase form: %v", err)
+	}
+	purchase, err := lifecycle.PurchaseStarGift(ctx, domain.StarGiftPurchaseRequest{
+		BuyerUserID: seller.ID, To: sellerPeer, GiftID: gift.ID, RevisionID: gift.RevisionID,
+		IncludeUpgrade: true, ChargeStars: charge, FormID: form.FormID,
+		CommandKey: fmt.Sprintf("purchase:%d", form.FormID), Date: now,
+	})
+	if err != nil {
+		t.Fatalf("seller self-purchase with prepaid upgrade: %v", err)
+	}
+
+	upgrades := NewStarGiftUpgradeStore(pool, messages)
+	upgradeResult, err := upgrades.UpgradeStarGift(ctx, domain.StarGiftUpgradeRequest{
+		UserID: seller.ID, Ref: domain.SavedStarGiftRef{Owner: sellerPeer, MsgID: purchase.Saved.MsgID},
+		RequirePrepaid: true, CommandKey: "upgrade-" + suffix, Date: now + 1,
+	})
+	if err != nil {
+		t.Fatalf("seller upgrade: %v", err)
+	}
+	ref := domain.SavedStarGiftRef{Owner: sellerPeer, MsgID: upgradeResult.Send.SenderMessage.ID}
+	slug := upgradeResult.Unique.Slug
+
+	return pool, seller, buyer, ref, slug, lifecycle, now, suffix
+}
+func TestWalletResale(t *testing.T) {
+	pool, seller, buyer, ref, slug, lifecycle, now, suffix := resaleFixture(t)
+	lifecycle.localWallet = true
+	ref = domain.SavedStarGiftRef{Owner: ref.Owner, Slug: slug}
+	ctx := context.Background()
+	price := domain.StarGiftAmount{Currency: domain.StarGiftCurrencyTON, Amount: 1000000000}
+	if _, e := lifecycle.SetStarGiftListing(ctx, domain.StarGiftListingRequest{ActorUserID: seller.ID, Ref: ref, Amount: &price, Date: now + 2}); e != nil {
+		t.Fatal("listing", e)
+	}
+	req := domain.StarGiftResalePurchaseRequest{BuyerUserID: buyer.ID, Slug: slug, To: domain.Peer{Type: domain.PeerTypeUser, ID: buyer.ID}, Amount: price, FormID: 501, CommandKey: "gram-" + suffix, Date: now + 3}
+	if _, e := lifecycle.PurchaseResaleStarGift(ctx, req); e == nil {
+		t.Fatal("insufficient balance")
+	}
+	if _, e := pool.Exec(ctx, "INSERT INTO test_wallets(user_id,balance,activated) VALUES($1,2000000000,true)", buyer.ID); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := lifecycle.PurchaseResaleStarGift(ctx, req); e != nil {
+		t.Fatal("sale", e)
+	}
+	_, _ = lifecycle.PurchaseResaleStarGift(ctx, req)
+	for _, id := range []int64{seller.ID, buyer.ID} {
+		bal, e := lifecycle.TonBalance(ctx, id)
+		if e != nil || bal != price.Amount {
+			t.Fatal("balance", bal, e)
+		}
 	}
 }

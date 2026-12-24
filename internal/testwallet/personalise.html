@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Personalise</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4f9;color:#191927;font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:540px;margin:auto;padding:20px 16px calc(100px + env(safe-area-inset-bottom))}
+header,.row,footer,nav{display:flex;align-items:center;gap:10px}header,footer{justify-content:space-between}
+h1{font-size:24px;letter-spacing:-1px;margin:0}h2{font-size:16px;margin:0;letter-spacing:-.4px}
+select,input,textarea,button{font:inherit;color:inherit;border:0;border-radius:13px;min-width:0;padding:12px;background:#f4f4fa}
+input,textarea{width:100%;display:block;margin-top:8px}textarea{resize:vertical}
+button,select{cursor:pointer;font-weight:600}select{max-width:52%;background:white}button{color:#6243d7}
+button:disabled{opacity:.5;cursor:wait}section{border-radius:22px;padding:16px;background:white;margin-top:14px}
+#hero{position:relative;overflow:hidden;background:var(--paint);color:white;text-align:center;padding:24px;overflow-wrap:anywhere}
+#hero:before{content:"";position:absolute;inset:0;background:repeating-radial-gradient(ellipse at 0 0,transparent 0 15px,#fff1 16px 17px);pointer-events:none}
+#hero>*{position:relative}#monogram{width:60px;height:60px;margin:0 auto 8px;border:1px solid #fffa;border-radius:50%;background:#fff3;font-weight:700;font-size:26px;display:grid;place-items:center}
+#name{font-size:21px;letter-spacing:-.6px}#bio{white-space:pre-line;margin:5px 0 14px;font-size:14px}
+#tiles div{padding:10px 14px;margin-top:6px;border-radius:12px;background:#ffffff30;text-align:left;display:flex;justify-content:space-between}
+#tiles div:after{content:"↗"}nav{margin:12px 0 0;justify-content:space-around}
+nav button{width:42px;height:42px;border-radius:50%;color:white;box-shadow:0 0 0 3px white}
+nav button[aria-pressed=true]{outline:2px solid #8564e4;outline-offset:3px}
+.row h2{flex:1}.link{border-top:1px solid #8882;margin-top:12px;padding-top:5px}
+.link button{margin-top:8px}small,#status{font-size:13px;color:#68687b}#status{margin:12px 0;overflow-wrap:anywhere}
+footer{position:fixed;bottom:0;left:0;right:0;max-width:540px;margin:auto;background:#f4f4f9f5;padding:10px 16px calc(12px + env(safe-area-inset-bottom))}
+#publish{background:#6243dc;color:white;flex:1;padding:15px}#remove{color:#bd3947}#toast{position:fixed;bottom:88px;left:50%;transform:translateX(-50%);padding:10px 16px;background:#1b1b30;color:white;border-radius:16px;width:max-content;max-width:90%}
+[hidden]{display:none!important}
+@media(prefers-color-scheme:dark){body,footer{background:#14141f;color:#f7f7ff}section,select{background:#232332}input,textarea,button{background:#303043}button{color:#b9a4ff}small,#status{color:#b4b3ca}#remove{color:#ff9da8}}
+h1{display:flex;gap:7px;align-items:center}
+#reload{border-radius:50%;padding:0;width:40px;height:40px;font-size:23px;background:#926aff18}
+#names{flex-wrap:nowrap!important;overflow:auto;scrollbar-width:none}
+#names button{padding:9px 16px;border-radius:32px;font-size:14px;background:#9170fa17}
+#hero{padding:32px 20px 22px;isolation:isolate;border-radius:27px;box-shadow:0 10px 25px #41308020}
+#hero::before,#hero::after{content:"";position:absolute;inset:auto;pointer-events:none;z-index:-1;width:145%;height:125%;border-radius:46%;left:-65%;top:58%;transform:rotate(18deg);background:linear-gradient(110deg,#ffffff80,transparent 70%);box-shadow:inset 0 2px 12px #fff4}
+#hero::after{top:41%;left:23%;transform:rotate(-33deg);background:linear-gradient(120deg,#fff3,#140b6838 60%)}
+#monogram{width:74px;height:74px;font-size:34px;background:linear-gradient(140deg,#ffffff80,#fff1);box-shadow:0 6px 20px #17114526,inset 1px 2px 12px #fff4}
+#name{font-size:24px}#tiles div{background:#17103940;backdrop-filter:blur(14px)}
+#bio,#name{text-shadow:0 1px 5px #0004}
+nav{justify-content:flex-start;gap:18px;margin:16px 4px 6px}
+nav button{box-shadow:none;width:min(12vw,49px);height:min(12vw,49px);padding:0}
+#status{margin:10px 0 15px}#names button[aria-pressed=true],#publish{background:linear-gradient(110deg,#7348ed,#9352ee);color:white}
+section:not(#hero){border:1px solid #8881}footer{backdrop-filter:blur(18px);border-top:1px solid #8882}
+@media(prefers-color-scheme:dark){body{background:#0d0d16}section{background:#191924}footer{background:#101019ed}input,textarea{background:#262635}}
+body:has(#editor[hidden]) #status{color:white;background:radial-gradient(ellipse at top right,#ac77ff,transparent 70%),#443097;border-radius:27px;padding:65px 16px;text-align:center;font-size:16px}
+@keyframes arrive{from{opacity:0;transform:translateY(14px) scale(.985)}}
+@keyframes breathe{to{transform:translateY(-7px)}}
+@keyframes drift{from{transform:scale(1.06) translateX(-2%)}to{transform:scale(1.1) translateX(2%)}}
+@media(prefers-reduced-motion:no-preference){
+ header,main,.sheet,#hero,#activity li,.collection li{animation:arrive .52s cubic-bezier(.2,.7,.25,1) both}
+ button,.btn,.page-link{transition:transform .2s,background-color .2s,box-shadow .2s}
+ button:active,.btn:active,.page-link:active{transform:scale(.965)}
+ canvas{animation:drift 16s ease-in-out infinite alternate}
+ .beacon,#monogram,#card-art{animation:breathe 4s ease-in-out infinite alternate}
+}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#hero[data-design=aurora]:before{inset:0;width:100%;height:100%;background:radial-gradient(ellipse at left,#80fffa99,transparent 66%);transform:none}
+#hero[data-design=aurora] #tiles div{border-radius:32px}
+#hero[data-design=prism],#hero[data-design=prism] #tiles div{border-radius:10px}
+#hero[data-design=prism] #monogram{border-radius:25%}
+#hero[data-design=prism]:after{inset:-10%;scale:1.3;box-shadow:none;width:100%;height:100%;border-radius:0;transform:none;background:repeating-linear-gradient(116deg,#fff2,transparent 12%,#fff2 12.1%)}
+@media(prefers-reduced-motion:no-preference){#hero:before,#hero:after{animation:sway 7s ease-in-out infinite alternate}#hero:after{animation-delay:-4s}}
+@keyframes sway{to{translate:6% -6%}}
+#design{max-width:60%;background:#9479fc20}
+</style></head>
+<body><main>
+<header><h1><svg width="30" height="30" viewBox="0 0 32 32" fill="#926aff"><path d="M16 0Q17 15 32 16Q17 17 16 32Q15 17 0 16Q15 15 16 0"/><circle cx="26" cy="5" r="3"/></svg>Personalise</h1><button id="reload" aria-label="Refresh">↻</button></header>
+<div id="status" role="status">Checking access…</div>
+<div id="names" aria-label="Editable usernames" style="display:flex;gap:8px;flex-wrap:wrap"></div><div id="editor" hidden>
+<section id="hero"><div id="monogram"></div><strong id="name"></strong><div id="bio"></div><div id="tiles"></div></section>
+<section><div class="row"><h2>Design</h2><select id="design" aria-label="Page design"><option value="orbit">Orbit</option><option value="aurora">Aurora</option><option value="prism">Prism</option></select></div><nav id="themes"></nav></section>
+<section><h2>About you</h2><textarea rows="3" maxlength="350" id="about" placeholder="A few words about you" aria-label="Public bio"></textarea></section>
+<section><div class="row"><h2>Social links</h2><button id="add">＋ Add link</button></div><div id="links"></div></section>
+<section><h2>Personal ad</h2><small>Optional. Visitors will see an Ad label.</small>
+<input id="caption" maxlength="64" placeholder="Explore my shop" aria-label="Ad title"><input id="url" type="url" maxlength="1024" placeholder="https://" aria-label="Ad link"></section>
+<footer><button id="remove">Unpublish</button><button id="publish">Publish page</button></footer>
+</div><div id="toast" role="status" hidden></div>
+</main><script>(async()=>{
+
+const $=id=>document.getElementById(id),init=new URLSearchParams(location.hash.slice(1)).get("tgWebAppData")||window.Telegram?.WebApp?.initData;
+const tr=await window.appTranslator(init,location.pathname,true);
+history.replaceState(null,"",location.pathname);
+const paints={iris:"linear-gradient(145deg,#413384,#b18efa)",mint:"linear-gradient(145deg,#074644,#75ceab)",peach:"linear-gradient(145deg,#ffcca4,#ae4b71)",night:"linear-gradient(145deg,#0c1023,#293956)"};
+let items=[],theme="iris",timer,chosen="";
+
+function message(text){$("toast").textContent=text;$("toast").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,4000)}
+function link(l={Label:"",URL:""}){
+ const d=document.createElement("div");d.className="link";
+ d.innerHTML='<div class="row"><input maxlength="64" aria-label="Link title" placeholder="Instagram"><button aria-label="Remove link">×</button></div><input maxlength="1024" type="url" aria-label="Link URL" placeholder="https://">';
+ d.querySelector("button").onclick=()=>{d.remove();preview()};
+ d.querySelector("input").value=l.Label;d.lastChild.value=l.URL;$("links").append(d);preview()
+}
+function page(){return {Bio:$("about").value.trim(),Theme:theme,Design:$("design").value,Links:[...$("links").children].map(d=>({Label:d.querySelector("input").value.trim(),URL:d.lastChild.value.trim()})),Ad:{Label:$("caption").value.trim(),URL:$("url").value.trim()}}}
+function preview(){
+ const p=page();$("hero").dataset.design=p.Design;$("hero").style.setProperty("--paint",paints[theme]);$("bio").textContent=p.Bio;
+ $("tiles").replaceChildren();$("add").disabled=p.Links.length>=6;
+ const tile=text=>{const d=document.createElement("div");d.textContent=text;$("tiles").append(d)};
+ p.Links.forEach(l=>tile(l.Label||tr("New link")));if(p.Ad.Label)tile("Ad · "+p.Ad.Label);
+ for(const b of $("themes").children){b.setAttribute("aria-pressed",b.title===theme);b.textContent=b.title===theme?"✓":""}
+}
+for(const [key,paint] of Object.entries(paints)){const b=document.createElement("button");b.title=key;b.setAttribute("aria-label",key);b.style.background=paint;b.onclick=()=>{theme=key;preview()};$("themes").append(b)}
+function select(name){
+ chosen=name;
+ const entry=items.find(i=>i.Name===chosen),p=entry.Page;
+ for(const b of $("names").children)b.setAttribute("aria-pressed",b.dataset.name===chosen);
+ $("status").textContent=(entry.Owner?tr("Owner"):tr("Editor"))+" · "+(p?tr("Published"):tr("Draft"))+tr(" · Published pages are public.");
+ $("remove").hidden=!p;$("name").textContent="@"+entry.Name;$("monogram").textContent=entry.Name[0].toUpperCase();
+ $("about").value=p?.Bio||"";$("caption").value=p?.Ad.Label||"";$("url").value=p?.Ad.URL||"";$("design").value=p?.Design||"orbit";theme=p?.Theme||"iris";
+ $("links").replaceChildren();p?.Links?.forEach(link);preview()
+}
+async function run(Action){
+ const Name=chosen;
+ if(Action==="remove"&&!confirm(tr("Remove this page and its saved links?")))return;
+ $("editor").inert=true;$("names").inert=true;$("reload").disabled=true;
+ try{
+ if(!init)throw Error(tr("Open this Mini App from @personalise."));
+ const res=await fetch("./",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({Init:init,Name,Action,Page:page()})});
+ if(!res.ok)throw Error(await res.text());
+ items=(await res.json())||[];
+ if(!items.length)throw Error(tr("No pages yet. Mint a username or ask its owner for editing access."));
+ $("names").replaceChildren(...items.map(i=>{const b=document.createElement("button");b.type="button";b.textContent="@"+i.Name;b.dataset.name=i.Name;b.onclick=()=>select(i.Name);return b}));
+ $("editor").hidden=false;select(items.some(i=>i.Name===Name)?Name:items[0].Name);
+ if(Action!=="list")message(Action==="save"?tr("Page published"):tr("Page removed"))
+ }catch(e){if(Action==="list"){$("status").textContent=e.message;$("editor").hidden=true;$("names").replaceChildren();}else message(e.message)}
+ finally{$("editor").inert=false;$("names").inert=false;$("reload").disabled=false}
+}
+$("editor").oninput=preview;$("reload").onclick=()=>run("list");$("add").onclick=()=>link();$("publish").onclick=()=>run("save");$("remove").onclick=()=>run("remove");run("list")
+
+})();
+</script></body></html>

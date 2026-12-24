@@ -2,8 +2,8 @@ package cryptopay
 
 // App checkouts: the apps' own "Top Up Balance" / gift Stars screens ask the
 // server for a payment form (payments.getPaymentForm); the form's URL opens
-// the server's checkout page (/pay/<token>), and the user pays the
-// checkout's invoice on NOWPayments' page (provider.go). The token is 32 random bytes:
+// the server's checkout page (/pay/<token>), where the user picks a coin and
+// pays an ordinary invoice of this receiver. The token is 32 random bytes:
 // the only thing in the URL. The server stores only its SHA-256 together
 // with the buyer, the recipient, the package, the payment form id and an
 // expiry, so a token is bound to one user's one form and dies with the
@@ -32,7 +32,7 @@ const (
 	// checkoutKeepAfterInvoice keeps the checkout (and its receipt) usable
 	// this long after its latest invoice expires (late payments).
 	checkoutKeepAfterInvoice = 72 * time.Hour
-	// MaxCheckoutInvoices bounds the invoices of one checkout.
+	// MaxCheckoutInvoices bounds the invoices (coin choices) of one checkout.
 	MaxCheckoutInvoices = 5
 	checkoutTokenBytes  = 32
 )
@@ -69,7 +69,7 @@ func (s *Service) OpenCheckout(ctx context.Context, req CheckoutRequest) (string
 	if req.UserID <= 0 || req.RecipientUserID < 0 || req.FormID == 0 {
 		return "", domain.CryptoCheckout{}, domain.ErrCryptoInvoiceInvalid
 	}
-	p, ok := s.checkoutPkg(req.Stars)
+	p, ok := s.state().pkg(req.Stars)
 	if !ok {
 		return "", domain.CryptoCheckout{}, ErrUnknownPackage
 	}
@@ -118,6 +118,16 @@ func (s *Service) CheckoutInvoices(ctx context.Context, c domain.CryptoCheckout)
 	return s.store.ListCheckoutInvoices(ctx, c.ID)
 }
 
+func invoiceOpen(inv domain.CryptoInvoice, now time.Time) bool {
+	switch inv.Status {
+	case domain.CryptoInvoicePending:
+		return now.Before(inv.ExpiresAt)
+	case domain.CryptoInvoiceSeen, domain.CryptoInvoiceUnderpaid, domain.CryptoInvoicePaid:
+		return true
+	}
+	return false
+}
+
 // CheckoutCurrent is the invoice the page shows: a credited one first, else
 // the latest; ok=false before the first coin was chosen.
 func CheckoutCurrent(invs []domain.CryptoInvoice) (domain.CryptoInvoice, bool) {
@@ -132,11 +142,8 @@ func CheckoutCurrent(invs []domain.CryptoInvoice) (domain.CryptoInvoice, bool) {
 	return invs[len(invs)-1], true
 }
 
-// CheckoutInvoice returns the checkout's invoice: the credited one if any
-// (nothing more to pay), its open invoice with the method's provider, or a
-// new one. coinKey is the checkout method (a provider id, CheckoutMethods;
-// e.g. CheckoutCoinNowPayments): an unknown one is ErrUnknownCoin, one
-// switched off ErrMethodUnavailable.
+// CheckoutInvoice returns the checkout's invoice in coinKey: the credited
+// one if any (nothing more to pay), an open one in that coin, or a new one.
 func (s *Service) CheckoutInvoice(ctx context.Context, token, coinKey string) (domain.CryptoInvoice, error) {
 	if !s.Enabled() {
 		return domain.CryptoInvoice{}, ErrDisabled
@@ -149,16 +156,33 @@ func (s *Service) CheckoutInvoice(ctx context.Context, token, coinKey string) (d
 	if err != nil {
 		return domain.CryptoInvoice{}, err
 	}
+	now := s.now()
 	for _, inv := range invs {
 		if inv.Status.Credited() {
 			return inv, nil
 		}
 	}
-	p, err := s.checkoutMethod(coinKey)
+	for i := len(invs) - 1; i >= 0; i-- {
+		inv := invs[i]
+		if invoiceAsset(inv).Key() == coinKey && invoiceOpen(inv, now) {
+			return inv, nil
+		}
+	}
+	if len(invs) >= MaxCheckoutInvoices {
+		return domain.CryptoInvoice{}, ErrTooManyOpenInvoices
+	}
+	if p, ok := s.state().pkg(c.Stars); !ok || p.USDCents != c.USDCents {
+		return domain.CryptoInvoice{}, ErrCheckoutPackageGone
+	}
+	inv, err := s.CreateInvoiceFor(ctx, InvoiceRequest{UserID: c.UserID, RecipientUserID: c.RecipientUserID, Stars: c.Stars,
+		CoinKey: coinKey, CheckoutID: c.ID})
 	if err != nil {
 		return domain.CryptoInvoice{}, err
 	}
-	return p.checkoutInvoice(ctx, s, token, c, invs)
+	if _, err := s.store.AttachCheckoutInvoice(ctx, c.ID, inv.ID, inv.ExpiresAt.Add(checkoutKeepAfterInvoice), MaxCheckoutInvoices); err != nil {
+		return domain.CryptoInvoice{}, err
+	}
+	return inv, nil
 }
 
 // CheckoutReceipt is a paid checkout, for payments.sendPaymentForm.
@@ -193,8 +217,8 @@ func (s *Service) PaidCheckout(ctx context.Context, token string, userID, formID
 	return CheckoutReceipt{Checkout: c}, ErrCheckoutNotPaid
 }
 
-// CheckoutCheckNow checks the checkout's current invoice now (the page's
-// "I have paid" button) and returns it.
+// CheckoutCheckNow runs a watcher pass for the checkout's current invoice
+// (the page's "I have paid" button) and returns it.
 func (s *Service) CheckoutCheckNow(ctx context.Context, token string) (domain.CryptoInvoice, error) {
 	c, err := s.Checkout(ctx, token)
 	if err != nil {

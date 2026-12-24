@@ -1,19 +1,21 @@
-// Package cryptopay sells Stars for crypto through NOWPayments, a hosted
-// payment processor (provider.go): the apps' Top Up and Gift Stars screens
-// open the server's checkout page (checkout.go), which hands the buyer to
-// NOWPayments' invoice page; @premiumbot sells the same packages. The
-// server credits an invoice's Stars through the Stars ledger exactly once,
-// when NOWPayments reports a finished payment for its full USD price (signed
-// IPN, the buyer's return URL, or the poller).
+// Package cryptopay is the server's self-hosted crypto payment receiver:
+// users buy Stars with on-chain coins (from the apps' Top Up screen through
+// a checkout page, or in @premiumbot), nothing else.
 //
-// There are no user crypto balances, withdrawals or transfers, and the
-// server holds no coins: NOWPayments pays out to the operator's own wallet.
-// Everything is configured in the admin panel (Economy > Payments).
+// There are no user crypto balances, withdrawals or transfers. Each invoice
+// gets its own deposit address derived from an extended PUBLIC key
+// (BIP32/BIP44, m/44'/60'/0'/0/<index> on EVM chains): the server's own
+// wallet (package hotwallet: created by the admin panel, recovery phrase
+// encrypted in the database, so the server CAN move those funds -- the
+// panel withdraws them), or a watch-only xpub whose seed stays with the
+// operator (swept offline with cmd/cryptopay-sweep). The receiver itself
+// only ever sees the public key.
 //
-// The server's self-hosted receiver (its own wallet, deposit addresses and
-// chain watchers) was removed. Its invoices stay in the database: they are
-// listed in the admin panel, render as closed, and can still be credited or
-// resolved by hand there.
+// One shared watcher per chain polls every TELESRV_CRYPTOPAY_POLL_INTERVAL,
+// keeps its scan cursor and every observation in the store (so it resumes
+// after a restart), backs off on RPC errors, and credits an invoice's Stars
+// through the Stars ledger exactly once, after the payment has the chain's
+// required confirmations.
 package cryptopay
 
 import (
@@ -21,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,26 +30,40 @@ import (
 
 	"go.uber.org/zap"
 
+	"telesrv/internal/app/cryptopay/hdkey"
 	"telesrv/internal/domain"
 	"telesrv/internal/store"
 )
 
-// MaxOpenInvoicesPerUser bounds how many unpaid, unexpired invoices one
-// account may hold.
-const MaxOpenInvoicesPerUser = 3
+const (
+	// MaxOpenInvoicesPerUser bounds how many unpaid, unexpired invoices one
+	// account may hold (each burns a derivation index).
+	MaxOpenInvoicesPerUser = 3
+	// CreditActorWatcher is CreditedBy for automatic credits.
+	CreditActorWatcher = "watcher"
+
+	maxWatchedPerChain  = 5000
+	startHeightMargin   = 2
+	checkNowMinInterval = 2 * time.Second
+	maxBackoff          = 5 * time.Minute
+)
 
 var (
 	ErrDisabled            = errors.New("crypto payments are disabled")
 	ErrUnknownPackage      = errors.New("unknown Stars package")
 	ErrUnknownCoin         = errors.New("unknown coin")
 	ErrTooManyOpenInvoices = errors.New("too many open crypto invoices")
+	ErrChainUnavailable    = errors.New("chain is not reachable right now")
+	// ErrChainMismatch: the RPC endpoint serves a different chain than the
+	// configured one (e.g. a mainnet URL configured for Sepolia).
+	ErrChainMismatch = errors.New("rpc endpoint serves a different chain id")
 )
 
 // Notifier is told about invoice changes the user should see (the
-// @premiumbot invoice message, the apps' balance). Calls arrive on the
-// service's own goroutine, never while the service holds a lock.
+// @premiumbot invoice message). Calls arrive on the service's own goroutine,
+// never while the service holds a lock.
 type Notifier interface {
-	// CryptoInvoiceChanged: the status or the payment summary changed.
+	// CryptoInvoiceChanged: status, amounts or confirmations changed.
 	CryptoInvoiceChanged(ctx context.Context, inv domain.CryptoInvoice)
 	// CryptoInvoiceCredited: Stars were just credited for the invoice.
 	CryptoInvoiceCredited(ctx context.Context, inv domain.CryptoInvoice)
@@ -75,53 +90,76 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// Service is the crypto payment service.
-type Service struct {
-	store store.CryptoPayStore
-	log   *zap.Logger
-	now   func() time.Time
+// WithRates replaces the fixed configured rates.
+func WithRates(r RateProvider) Option {
+	return func(s *Service) {
+		if r != nil {
+			s.customRates = r
+		}
+	}
+}
 
-	// cfgMu serialises settings changes (runtime_settings.go, provider.go).
-	cfgMu sync.Mutex
-	// startupProblems: configuration problems found while the server loaded
-	// its configuration (shown in the admin panel).
-	startupProblems []string
-	// override is the admin panel's settings row (the Stars packages);
-	// applyErr the problems of the last load, for the panel.
-	override domain.CryptoPaySettingsOverride
-	applyErr string
+// WithDriverFactory sets how Reconfigure builds the chain drivers of new
+// settings (cmd/telesrv passes the EVM driver constructor).
+func WithDriverFactory(f func(Settings) ([]Driver, error)) Option {
+	return func(s *Service) { s.driverFactory = f }
+}
+
+// Service is the receiver.
+type Service struct {
+	store         store.CryptoPayStore
+	log           *zap.Logger
+	now           func() time.Time
+	customRates   RateProvider
+	driverFactory func(Settings) ([]Driver, error)
+
+	// cur is the active configuration: settings, drivers and rates. It is
+	// replaced as a whole by Reconfigure (admin panel settings); every
+	// operation works on one snapshot of it.
+	cur    atomic.Pointer[runtimeState]
+	reload chan struct{}
+
+	// syncMu serialises watcher passes per chain key across
+	// reconfigurations (an old snapshot's pass and the new one's never
+	// overlap on the same cursor).
+	syncMu    sync.Mutex
+	syncLocks map[string]*sync.Mutex
+
+	// cfgMu serialises settings changes (runtime_settings.go).
+	cfgMu  sync.Mutex
+	env    RawSettings
+	envSet bool
+	// envProblems: .env problems found while loading the configuration
+	// (shown with the panel's apply error).
+	envProblems []string
+	override    domain.CryptoPaySettingsOverride
+	applyErr    string
+	// serverWallet creates the server's own wallet; hotXPub is its account
+	// xpub once it exists (it then is the receiving key).
+	serverWallet ServerWallet
+	hotXPub      string
 
 	notifyMu  sync.RWMutex
 	notifiers []Notifier
 	events    chan event
 	running   atomic.Bool
+}
 
-	// NOWPayments (provider.go). np is the active configuration; the rest is
-	// guarded by cfgMu: the provider settings row, their apply problems, the
-	// opened credentials (never logged), the checkout origin and the
-	// credential sealer.
-	np           atomic.Pointer[npRuntime]
-	provider     domain.CryptoPayProviderSettings
-	providerErr  string
-	npOpenErrs   []string // the stored credentials could not be opened at startup
-	npKey        string
-	npSecret     string
-	checkoutBase string
-	sealer       SecretSealer
-	npBaseURL    string
-	npHTTP       *http.Client
-	npWake       chan struct{}
-	npCheckMu    sync.Mutex
-	npLastCheck  map[int64]time.Time
-	// npLastReturn: when a checkout's return URL last read a payment from
-	// the API (CheckoutProviderReturn), by checkout id; under npCheckMu.
-	npLastReturn map[string]time.Time
-	// npMin is NOWPayments' latest minimum payment check, npMinGood the
-	// last one that set a floor, npMinSleep waits between its calls (nil =
-	// a real timer; the tests replace it) (provider_minimum.go).
-	npMin      atomic.Pointer[npMinimum]
-	npMinGood  atomic.Pointer[npMinimum]
-	npMinSleep func(ctx context.Context, d time.Duration) bool
+// runtimeState is one immutable configuration of the receiver.
+type runtimeState struct {
+	settings Settings
+	chains   map[string]*chainRuntime
+	order    []string
+	rates    RateProvider
+}
+
+type chainRuntime struct {
+	cfg         ChainConfig
+	driver      Driver
+	mu          sync.Mutex
+	lastSync    time.Time
+	backoff     time.Duration
+	nextAttempt time.Time
 }
 
 type event struct {
@@ -129,52 +167,132 @@ type event struct {
 	credited bool
 }
 
-// NewService wires the service. It starts off: LoadOverride applies the
-// settings saved in the admin panel.
-func NewService(st store.CryptoPayStore, opts ...Option) *Service {
+// NewService wires the receiver. Every configured chain needs a driver.
+func NewService(settings Settings, st store.CryptoPayStore, drivers []Driver, opts ...Option) (*Service, error) {
 	s := &Service{
-		store:  st,
-		events: make(chan event, 256),
-		npWake: make(chan struct{}, 1),
-		log:    zap.NewNop(),
-		now:    time.Now,
+		store:     st,
+		events:    make(chan event, 256),
+		reload:    make(chan struct{}, 1),
+		syncLocks: map[string]*sync.Mutex{},
+		log:       zap.NewNop(),
+		now:       time.Now,
 	}
 	for _, o := range opts {
 		o(s)
 	}
-	s.np.Store(&npRuntime{})
-	return s
+	state, err := s.newState(settings, drivers)
+	if err != nil {
+		return nil, err
+	}
+	s.cur.Store(state)
+	return s, nil
 }
 
-// Enabled reports whether payments are available: at least one provider is
-// switched on and can take payments (methods.go).
-func (s *Service) Enabled() bool { return len(s.CheckoutMethods()) > 0 }
-
-// Testnet reports whether payments are test payments: every method the
-// checkout offers is in its provider's test mode.
-func (s *Service) Testnet() bool {
-	methods := s.CheckoutMethods()
-	if len(methods) == 0 {
-		return false
+func (s *Service) newState(settings Settings, drivers []Driver) (*runtimeState, error) {
+	st := &runtimeState{settings: settings, chains: map[string]*chainRuntime{}, rates: s.customRates}
+	if st.rates == nil {
+		st.rates = FixedRatesFromCoins(settings.Coins)
 	}
-	for _, m := range methods {
-		if !m.TestMode {
-			return false
+	if !settings.Enabled {
+		return st, nil
+	}
+	if s.store == nil {
+		return nil, errors.New("cryptopay: store is required")
+	}
+	byKey := map[string]Driver{}
+	for _, d := range drivers {
+		byKey[d.Chain().Key] = d
+	}
+	for _, c := range settings.Chains {
+		d := byKey[c.Key]
+		if d == nil {
+			return nil, fmt.Errorf("cryptopay: no driver for chain %s", c.Key)
+		}
+		st.chains[c.Key] = &chainRuntime{cfg: c, driver: d}
+		st.order = append(st.order, c.Key)
+	}
+	return st, nil
+}
+
+// state is the active configuration snapshot.
+func (s *Service) state() *runtimeState { return s.cur.Load() }
+
+// Reconfigure switches the receiver to settings without a restart: it
+// builds the new drivers, swaps the configuration in one step and makes
+// the watcher restart its loop with it (a pass already running finishes on
+// the old snapshot first). Invoices keep their own address, key id,
+// confirmations and explorer links, so open invoices of an older
+// configuration are still watched as long as their chain stays configured.
+func (s *Service) Reconfigure(settings Settings) error {
+	if s == nil {
+		return errors.New("cryptopay: no service")
+	}
+	var drivers []Driver
+	if settings.Enabled {
+		if s.driverFactory == nil {
+			return errors.New("cryptopay: no driver factory, settings cannot change at runtime")
+		}
+		var err error
+		if drivers, err = s.driverFactory(settings); err != nil {
+			return err
 		}
 	}
-	return true
-}
-
-// Packages returns the Stars packages on sale: the apps' Top Up and Gift
-// Stars options, the payment form checks, the checkout and @premiumbot all
-// use this one list. It is shaped by NOWPayments' minimum payment
-// (npPayable: packages below it left out, a minimum package added).
-func (s *Service) Packages() []Package {
-	if rt := s.npActive(); rt != nil {
-		return s.npPayable(append([]Package(nil), rt.packages...))
+	st, err := s.newState(settings, drivers)
+	if err != nil {
+		return err
+	}
+	s.cur.Store(st)
+	select {
+	case s.reload <- struct{}{}:
+	default:
 	}
 	return nil
 }
+
+// BuildDrivers runs the driver factory for settings without applying them
+// (validation and RPC probes before a settings change is saved).
+func (s *Service) BuildDrivers(settings Settings) ([]Driver, error) {
+	if !settings.Enabled {
+		return nil, nil
+	}
+	if s.driverFactory == nil {
+		return nil, errors.New("cryptopay: no driver factory")
+	}
+	return s.driverFactory(settings)
+}
+
+// Settings returns the active settings.
+func (s *Service) Settings() Settings {
+	if s == nil {
+		return Settings{}
+	}
+	return s.state().settings
+}
+
+// Enabled reports whether the feature is on.
+func (s *Service) Enabled() bool { return s != nil && s.state().settings.Enabled }
+
+// Testnet reports whether every configured chain is a testnet.
+func (s *Service) Testnet() bool { return s.Enabled() && s.state().settings.Testnet() }
+
+// Packages returns the Stars packages.
+func (s *Service) Packages() []Package {
+	if !s.Enabled() {
+		return nil
+	}
+	return append([]Package(nil), s.state().settings.Packages...)
+}
+
+// Coins returns the payable coins.
+func (s *Service) Coins() []Coin {
+	if !s.Enabled() {
+		return nil
+	}
+	return append([]Coin(nil), s.state().settings.Coins...)
+}
+
+// InvoiceTTL is how long a new invoice stays payable.
+func (s *Service) InvoiceTTL() time.Duration { return s.state().settings.InvoiceTTL }
 
 // AddNotifier wires a listener (the bot, the updates pusher), constructed
 // before this service.
@@ -190,9 +308,216 @@ func (s *Service) AddNotifier(n Notifier) {
 // SetNotifier is AddNotifier (kept for existing callers).
 func (s *Service) SetNotifier(n Notifier) { s.AddNotifier(n) }
 
+// ServerWallet is the server-held wallet (hotwallet.Manager) as the
+// receiver needs it: its public key, and creating it.
+type ServerWallet interface {
+	// XPub is the existing wallet's account xpub ("" = none yet).
+	XPub(ctx context.Context) (string, error)
+	// PreviewXPub checks that a wallet can be created and returns the
+	// xpub of a throw-away one (dry run); the existing one's if any.
+	PreviewXPub(ctx context.Context) (string, []string, error)
+	// Create makes the wallet once and returns its xpub.
+	Create(ctx context.Context, actor string) (string, error)
+}
+
+// SetServerWallet wires the server wallet (before LoadOverride, which
+// reads its key).
+func (s *Service) SetServerWallet(w ServerWallet) {
+	if s == nil {
+		return
+	}
+	s.cfgMu.Lock()
+	s.serverWallet = w
+	s.cfgMu.Unlock()
+}
+
+// HasServerWallet reports whether the server's own wallet is the receiving
+// key.
+func (s *Service) HasServerWallet() bool {
+	if s == nil {
+		return false
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return s.hotXPub != ""
+}
+
+func (st *runtimeState) pkg(stars int64) (Package, bool) {
+	for _, p := range st.settings.Packages {
+		if p.Stars == stars {
+			return p, true
+		}
+	}
+	return Package{}, false
+}
+
+func (st *runtimeState) coin(key string) (Coin, bool) {
+	for _, c := range st.settings.Coins {
+		if c.Asset.Key() == key {
+			return c, true
+		}
+	}
+	return Coin{}, false
+}
+
+// Quote is a package priced in a coin.
+type Quote struct {
+	Package   Package
+	Coin      Coin
+	Rate      *big.Rat
+	AmountRaw *big.Int
+}
+
+// Amount formats the quoted amount ("0.002997").
+func (q Quote) Amount() string { return FormatAmount(q.AmountRaw, q.Coin.Asset.Decimals) }
+
+// Quote prices a package in a coin at the current rate.
+func (s *Service) Quote(ctx context.Context, stars int64, coinKey string) (Quote, error) {
+	if !s.Enabled() {
+		return Quote{}, ErrDisabled
+	}
+	return s.quote(ctx, s.state(), stars, coinKey)
+}
+
+func (s *Service) quote(ctx context.Context, st *runtimeState, stars int64, coinKey string) (Quote, error) {
+	if !st.settings.Enabled {
+		return Quote{}, ErrDisabled
+	}
+	p, ok := st.pkg(stars)
+	if !ok {
+		return Quote{}, ErrUnknownPackage
+	}
+	c, ok := st.coin(coinKey)
+	if !ok {
+		return Quote{}, ErrUnknownCoin
+	}
+	rate, err := st.rates.USDRate(ctx, c.Asset)
+	if err != nil {
+		return Quote{}, err
+	}
+	amount, err := QuoteAmount(p.USDCents, rate, c.Asset)
+	if err != nil {
+		return Quote{}, err
+	}
+	return Quote{Package: p, Coin: c, Rate: rate, AmountRaw: amount}, nil
+}
+
+// CreateInvoice opens an invoice for one package in one coin: it locks the
+// rate, allocates the next derivation index and derives the address.
+func (s *Service) CreateInvoice(ctx context.Context, userID, stars int64, coinKey string) (domain.CryptoInvoice, error) {
+	return s.CreateInvoiceFor(ctx, InvoiceRequest{UserID: userID, Stars: stars, CoinKey: coinKey})
+}
+
+// InvoiceRequest is a new invoice.
+type InvoiceRequest struct {
+	UserID int64 // the buyer
+	// RecipientUserID gets the Stars of a gift (0 = the buyer).
+	RecipientUserID int64
+	Stars           int64
+	CoinKey         string
+	// CheckoutID: the app checkout the invoice is created from ("" = bot).
+	CheckoutID string
+}
+
+// CreateInvoiceFor is CreateInvoice with a gift recipient and checkout.
+func (s *Service) CreateInvoiceFor(ctx context.Context, req InvoiceRequest) (domain.CryptoInvoice, error) {
+	if !s.Enabled() {
+		return domain.CryptoInvoice{}, ErrDisabled
+	}
+	userID, stars, coinKey := req.UserID, req.Stars, req.CoinKey
+	if userID <= 0 || req.RecipientUserID < 0 {
+		return domain.CryptoInvoice{}, domain.ErrCryptoInvoiceInvalid
+	}
+	recipient := req.RecipientUserID
+	if recipient == userID {
+		recipient = 0
+	}
+	st := s.state()
+	q, err := s.quote(ctx, st, stars, coinKey)
+	if err != nil {
+		return domain.CryptoInvoice{}, err
+	}
+	ch := st.chains[q.Coin.Asset.Chain]
+	if ch == nil {
+		return domain.CryptoInvoice{}, ErrUnknownCoin
+	}
+	now := s.now()
+	open, err := s.store.CountOpenInvoices(ctx, userID, now)
+	if err != nil {
+		return domain.CryptoInvoice{}, err
+	}
+	if open >= MaxOpenInvoicesPerUser {
+		return domain.CryptoInvoice{}, ErrTooManyOpenInvoices
+	}
+	head, err := ch.driver.Head(ctx)
+	if err != nil {
+		s.log.Warn("cryptopay: chain head for a new invoice", zap.String("chain", ch.cfg.Key), zap.Error(err))
+		return domain.CryptoInvoice{}, ErrChainUnavailable
+	}
+	var (
+		index int64
+		addr  string
+	)
+	for attempt := 0; ; attempt++ {
+		index, err = s.store.AllocateDerivationIndex(ctx, st.settings.KeyID)
+		if err != nil {
+			return domain.CryptoInvoice{}, err
+		}
+		if index < 0 || index >= int64(hdkey.HardenedOffset) {
+			return domain.CryptoInvoice{}, errors.New("cryptopay: derivation index space exhausted")
+		}
+		addr, err = ch.driver.DeriveAddress(uint32(index))
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, hdkey.ErrInvalidChild) || attempt >= 3 {
+			return domain.CryptoInvoice{}, err
+		}
+	}
+	start := head - startHeightMargin
+	if start < 0 {
+		start = 0
+	}
+	inv := domain.CryptoInvoice{
+		UserID:             userID,
+		RecipientUserID:    recipient,
+		CheckoutID:         req.CheckoutID,
+		Chain:              q.Coin.Asset.Chain,
+		Asset:              q.Coin.Asset.Symbol,
+		AssetContract:      q.Coin.Asset.Contract,
+		Decimals:           q.Coin.Asset.Decimals,
+		KeyID:              st.settings.KeyID,
+		DerivationIndex:    index,
+		Address:            addr,
+		Stars:              q.Package.Stars,
+		USDCents:           q.Package.USDCents,
+		RateUSD:            RateString(q.Rate),
+		AmountRaw:          q.AmountRaw.String(),
+		ReceivedRaw:        "0",
+		ConfirmedRaw:       "0",
+		SurplusRaw:         "0",
+		SurplusResolvedRaw: "0",
+		Confirmations:      ch.cfg.Confirmations,
+		Status:             domain.CryptoInvoicePending,
+		StartHeight:        start,
+		TxURLTemplate:      ch.cfg.TxURLTemplate(),
+		AddressURLTemplate: ch.cfg.AddressURLTemplate(),
+		CreatedAt:          now,
+		ExpiresAt:          now.Add(st.settings.InvoiceTTL),
+		UpdatedAt:          now,
+	}
+	created, err := s.store.CreateInvoice(ctx, inv)
+	if err != nil {
+		return domain.CryptoInvoice{}, err
+	}
+	s.log.Info("cryptopay: invoice created", zap.Int64("invoice_id", created.ID), zap.Int64("user_id", userID), zap.Int64("recipient_id", recipient),
+		zap.String("coin", q.Coin.Asset.Key()), zap.Int64("stars", stars), zap.Int64("index", index))
+	return created, nil
+}
+
 // Invoice loads one invoice.
 func (s *Service) Invoice(ctx context.Context, id int64) (domain.CryptoInvoice, bool, error) {
-	if s == nil || s.store == nil {
+	if !s.Enabled() {
 		return domain.CryptoInvoice{}, false, ErrDisabled
 	}
 	return s.store.GetInvoice(ctx, id)
@@ -200,46 +525,93 @@ func (s *Service) Invoice(ctx context.Context, id int64) (domain.CryptoInvoice, 
 
 // SetInvoiceMessage records the bot message that shows the invoice.
 func (s *Service) SetInvoiceMessage(ctx context.Context, id int64, messageID int) error {
-	if s == nil || s.store == nil {
+	if !s.Enabled() {
 		return ErrDisabled
 	}
 	return s.store.SetInvoiceMessage(ctx, id, messageID)
 }
 
-// InvoiceView is what the bot shows for an invoice.
-type InvoiceView struct {
-	Invoice domain.CryptoInvoice
-	// ChainName is the network of a removed server-wallet invoice (its chain
-	// key); "" for a NOWPayments invoice.
-	ChainName string
-	USD       string
-	// Amount, Received and Surplus are a server-wallet invoice's amounts in
-	// its coin.
-	Amount   string
-	Received string
-	Surplus  string // "" when nothing was overpaid
-	TxHash   string
-	TxURL    string
+// PaymentURI is the wallet link for an invoice's remaining amount.
+func (s *Service) PaymentURI(inv domain.CryptoInvoice) string {
+	ch := s.state().chains[inv.Chain]
+	if ch == nil {
+		return ""
+	}
+	amount := ParseRaw(inv.AmountRaw)
+	if rem := new(big.Int).Sub(amount, ParseRaw(inv.ReceivedRaw)); rem.Sign() > 0 && rem.Cmp(amount) < 0 {
+		amount = rem
+	}
+	return ch.driver.PaymentURI(invoiceAsset(inv), inv.Address, amount)
 }
 
-// Legacy reports whether the invoice was created by the removed server
-// wallet (paid to a deposit address of the server).
-func (v InvoiceView) Legacy() bool { return v.Invoice.Provider == "" }
+func invoiceAsset(inv domain.CryptoInvoice) Asset {
+	return Asset{Chain: inv.Chain, Symbol: inv.Asset, Decimals: inv.Decimals, Contract: inv.AssetContract}
+}
 
-// View builds the invoice's display data.
-func (s *Service) View(_ context.Context, inv domain.CryptoInvoice) (InvoiceView, error) {
+// InvoiceView is what the bot shows for an invoice.
+type InvoiceView struct {
+	Invoice    domain.CryptoInvoice
+	ChainName  string
+	Testnet    bool
+	USD        string
+	Amount     string
+	Received   string
+	Remaining  string // "" when nothing is missing
+	Surplus    string // "" when nothing was overpaid
+	PaymentURI string
+	// Confirmations is the lowest depth among the counted, not yet
+	// confirmed payments (the "k" of "k/N"); Required is N.
+	Confirmations int64
+	Required      int
+	TxHash        string
+	TxURL         string
+}
+
+// View builds the invoice's display data (loading its payments).
+func (s *Service) View(ctx context.Context, inv domain.CryptoInvoice) (InvoiceView, error) {
+	if !s.Enabled() {
+		return InvoiceView{}, ErrDisabled
+	}
 	v := InvoiceView{
 		Invoice:  inv,
 		USD:      FormatUSD(inv.USDCents),
 		Amount:   FormatRaw(inv.AmountRaw, inv.Decimals),
 		Received: FormatRaw(inv.ReceivedRaw, inv.Decimals),
-		TxHash:   inv.CreditTxHash,
+		Required: inv.Confirmations,
 	}
-	if inv.Provider == "" {
+	if ch := s.state().chains[inv.Chain]; ch != nil {
+		v.ChainName, v.Testnet = ch.cfg.Name, ch.cfg.Testnet
+	} else {
 		v.ChainName = inv.Chain
+	}
+	amount, received := ParseRaw(inv.AmountRaw), ParseRaw(inv.ReceivedRaw)
+	if rem := new(big.Int).Sub(amount, received); rem.Sign() > 0 && received.Sign() > 0 {
+		v.Remaining = FormatAmount(rem, inv.Decimals)
 	}
 	if sur := ParseRaw(inv.SurplusRaw); sur.Sign() > 0 {
 		v.Surplus = FormatAmount(sur, inv.Decimals)
+	}
+	v.PaymentURI = s.PaymentURI(inv)
+	payments, err := s.store.ListPayments(ctx, []int64{inv.ID})
+	if err != nil {
+		return InvoiceView{}, err
+	}
+	v.Confirmations = -1
+	var latest domain.CryptoPayment
+	for _, p := range payments[inv.ID] {
+		if p.Status == domain.CryptoPaymentSeen && (v.Confirmations < 0 || p.Confirmations < v.Confirmations) {
+			v.Confirmations = p.Confirmations
+		}
+		if (p.Status == domain.CryptoPaymentSeen || p.Status == domain.CryptoPaymentConfirmed) && !p.FirstSeenAt.Before(latest.FirstSeenAt) {
+			latest = p
+		}
+	}
+	if v.Confirmations < 0 {
+		v.Confirmations = 0
+	}
+	v.TxHash = inv.CreditTxHash
+	if v.TxHash == "" {
+		v.TxHash = latest.TxHash
 	}
 	if v.TxHash != "" && inv.TxURLTemplate != "" {
 		v.TxURL = strings.ReplaceAll(inv.TxURLTemplate, "{tx}", v.TxHash)
@@ -247,14 +619,11 @@ func (s *Service) View(_ context.Context, inv domain.CryptoInvoice) (InvoiceView
 	return v, nil
 }
 
-// CheckNow reads a provider invoice's known payments right away (the bot's
-// "Check payment" button and the checkout page's "I have paid"; a check
-// made moments ago is reused) and returns the invoice as it stands
-// afterwards. It works while the invoice's provider is switched off too: a
-// payment already started there still completes. A server-wallet invoice
-// is returned as it is: nothing watches the chains any more.
+// CheckNow runs one watcher pass for the invoice's chain right away (the
+// bot's "Check payment" button; a pass that ran moments ago is reused) and
+// returns the invoice as it stands afterwards.
 func (s *Service) CheckNow(ctx context.Context, id int64) (domain.CryptoInvoice, error) {
-	if s == nil || s.store == nil {
+	if !s.Enabled() {
 		return domain.CryptoInvoice{}, ErrDisabled
 	}
 	inv, ok, err := s.store.GetInvoice(ctx, id)
@@ -264,19 +633,34 @@ func (s *Service) CheckNow(ctx context.Context, id int64) (domain.CryptoInvoice,
 	if !ok {
 		return domain.CryptoInvoice{}, domain.ErrCryptoInvoiceNotFound
 	}
-	if p, ok := providerByID(inv.Provider); ok && inv.Provider != "" {
-		return p.checkNow(ctx, s, inv)
+	st := s.state()
+	ch := st.chains[inv.Chain]
+	if ch == nil {
+		return inv, nil
+	}
+	ch.mu.Lock()
+	fresh := s.now().Sub(ch.lastSync) < checkNowMinInterval
+	ch.mu.Unlock()
+	if !fresh {
+		if err := s.syncChain(ctx, st, ch); err != nil {
+			s.log.Debug("cryptopay: check now", zap.String("chain", ch.cfg.Key), zap.Error(err))
+		}
+	}
+	inv, ok, err = s.store.GetInvoice(ctx, id)
+	if err != nil {
+		return domain.CryptoInvoice{}, err
+	}
+	if !ok {
+		return domain.CryptoInvoice{}, domain.ErrCryptoInvoiceNotFound
 	}
 	return inv, nil
 }
 
 // AdminCredit credits an invoice's Stars by hand (a stuck payment, an
-// underpaid or expired invoice the operator accepts, an invoice of the
-// removed server wallet). Idempotent: an already credited invoice is
-// returned unchanged with Credited=false. It works while crypto payments
-// are off too.
+// underpaid or expired invoice the operator accepts). Idempotent: an
+// already credited invoice is returned unchanged with Credited=false.
 func (s *Service) AdminCredit(ctx context.Context, id int64, actor, note string) (domain.CryptoCreditResult, error) {
-	if s == nil || s.store == nil {
+	if !s.Enabled() {
 		return domain.CryptoCreditResult{}, ErrDisabled
 	}
 	inv, ok, err := s.store.GetInvoice(ctx, id)
@@ -292,23 +676,11 @@ func (s *Service) AdminCredit(ctx context.Context, id int64, actor, note string)
 	if inv.UserID <= 0 {
 		return domain.CryptoCreditResult{}, domain.ErrCryptoInvoiceOwnerGone
 	}
-	sum := paymentSums{received: new(big.Int), confirmed: new(big.Int)}
-	if inv.Provider != "" {
-		// A provider invoice has no chain payments: the operator credits the
-		// provider payment it decided on (e.g. partially paid).
-		sum.lastTx = inv.ProviderPaymentID
-	} else {
-		// A server-wallet invoice: the transfers its watcher recorded.
-		payments, err := s.store.ListPayments(ctx, []int64{id})
-		if err != nil {
-			return domain.CryptoCreditResult{}, err
-		}
-		sum = sumPayments(payments[id])
-		if len(payments[id]) == 0 {
-			// None recorded: the amounts the invoice already shows.
-			sum.received, sum.confirmed = ParseRaw(inv.ReceivedRaw), ParseRaw(inv.ConfirmedRaw)
-		}
+	payments, err := s.store.ListPayments(ctx, []int64{id})
+	if err != nil {
+		return domain.CryptoCreditResult{}, err
 	}
+	sum := sumPayments(payments[id])
 	status := domain.CryptoInvoiceCredited
 	surplus := new(big.Int).Sub(sum.confirmed, ParseRaw(inv.AmountRaw))
 	if surplus.Sign() > 0 {
@@ -342,9 +714,9 @@ func (s *Service) AdminCredit(ctx context.Context, id int64, actor, note string)
 
 // AdminResolve marks an invoice handled without crediting Stars: the surplus
 // of an overpaid invoice was dealt with out of band, or the Stars were
-// already given some other way. It works while crypto payments are off too.
+// already given some other way.
 func (s *Service) AdminResolve(ctx context.Context, id int64, actor, note string) (domain.CryptoInvoice, error) {
-	if s == nil || s.store == nil {
+	if !s.Enabled() {
 		return domain.CryptoInvoice{}, ErrDisabled
 	}
 	inv, err := s.store.ResolveInvoice(ctx, domain.CryptoResolveRequest{InvoiceID: id, Actor: "admin:" + actor, Note: note, Date: s.now()})
@@ -355,65 +727,12 @@ func (s *Service) AdminResolve(ctx context.Context, id int64, actor, note string
 	return inv, nil
 }
 
-// paymentSums adds up the transfers the removed watcher recorded for a
-// server-wallet invoice.
-type paymentSums struct {
-	received  *big.Int // seen + confirmed
-	confirmed *big.Int
-	lastTx    string // the most recently first-seen confirmed payment
-	lastSeen  time.Time
-}
-
-func sumPayments(ps []domain.CryptoPayment) paymentSums {
-	out := paymentSums{received: new(big.Int), confirmed: new(big.Int)}
-	for _, p := range ps {
-		if p.Status != domain.CryptoPaymentSeen && p.Status != domain.CryptoPaymentConfirmed {
-			continue
-		}
-		amt := ParseRaw(p.AmountRaw)
-		out.received.Add(out.received, amt)
-		if p.Status == domain.CryptoPaymentConfirmed {
-			out.confirmed.Add(out.confirmed, amt)
-			if !p.FirstSeenAt.Before(out.lastSeen) {
-				out.lastSeen, out.lastTx = p.FirstSeenAt, p.TxHash
-			}
-		}
-	}
-	return out
-}
-
 func creditDescription(inv domain.CryptoInvoice, tx string) string {
 	d := fmt.Sprintf("%d Stars · %s %s (%s) · invoice #%d", inv.Stars, FormatRaw(inv.AmountRaw, inv.Decimals), inv.Asset, inv.Chain, inv.ID)
 	if tx != "" {
 		d += " · tx " + tx
 	}
 	return d
-}
-
-// Run runs the NOWPayments poller, the minimum payment check and the
-// notifier dispatcher until ctx ends.
-func (s *Service) Run(ctx context.Context) {
-	if s == nil {
-		return
-	}
-	s.running.Store(true)
-	defer s.running.Store(false)
-	go s.dispatchLoop(ctx)
-	go s.npMinimumLoop(ctx)
-	s.npLoop(ctx)
-}
-
-func (s *Service) dispatchLoop(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case e := <-s.events:
-			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			s.dispatch(dctx, []event{e})
-			cancel()
-		}
-	}
 }
 
 // emit hands events to the notifier: through the Run loop's dispatcher when

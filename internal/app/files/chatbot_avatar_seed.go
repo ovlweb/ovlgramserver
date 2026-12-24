@@ -41,15 +41,12 @@ func (s *Service) SeedChatBotAvatar(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	wrote := true
-	photo, ok, err := s.activateSeedBotAvatar(ctx, domain.ChatBotUserID, photoID, domain.ChatBotUserLegacyPhotoID)
+	photo, ok, err := s.setSeedBotAvatar(ctx, domain.ChatBotUserID, photoID, int(time.Now().Unix()))
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return false, fmt.Errorf("chatbot avatar photo %d not found after seeding", photoID)
-	}
-	if _, err := s.DeleteProfilePhotos(ctx, domain.PeerTypeUser, domain.ChatBotUserID, []int64{domain.ChatBotUserLegacyPhotoID}); err != nil {
-		return false, err
 	}
 	domain.SetChatBotAvatar(photo.DCID, domain.StrippedFromSizes(photo.Sizes))
 	return wrote, nil

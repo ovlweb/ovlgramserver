@@ -550,9 +550,9 @@ func (s *Service) applyGameEdit(ctx context.Context, state domain.BotChatState, 
 // respondAsBotFatherMessage is respondAsBotFather for a message that may
 // carry media: a photo or animation during a game command is taken by the
 // game steps, anything else goes through the text flow.
-func (s *Service) respondAsBotFatherMessage(userID int64, msg domain.Message) {
+func (s *Service) respondAsBotFatherMessage(userID int64, msg domain.Message,sessions ...domain.ClientSessionMetadata) {
 	if msg.Media.IsZero() {
-		s.respondAsBotFather(userID, msg.Body)
+		s.respondAsBotFather(userID, msg.Body,sessions...)
 		return
 	}
 	mu := s.serviceBotReplyLock(domain.BotFatherUserID, userID)

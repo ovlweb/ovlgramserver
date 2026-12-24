@@ -26,3 +26,21 @@ func (m ClientSessionMetadata) PreferredLanguage() string {
 	}
 	return value
 }
+
+// ClientLocale retains regional and script variants for signed web app launches.
+func (m ClientSessionMetadata) ClientLocale() string {
+	v := strings.TrimSpace(m.LangCode)
+	if v == "" {
+		v = strings.TrimSpace(m.SystemLangCode)
+	}
+	v = strings.ToLower(strings.ReplaceAll(v, "_", "-"))
+	if len(v) > 35 {
+		return ""
+	}
+	for _, r := range v {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return ""
+		}
+	}
+	return v
+}

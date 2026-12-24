@@ -27,21 +27,22 @@ func NewGroupCallStore(db sqlcgen.DBTX) *GroupCallStore {
 
 const groupCallColumns = `call_id, access_hash, channel_id, creator_user_id, kind, state, title, join_muted,
 version, participants_count, created_at, discarded_at, duration, started_msg_id,
-invite_slug, invite_link, random_id, migrated_from_phone_call_id, rtmp_stream, schedule_date`
+invite_slug, invite_link, random_id, migrated_from_phone_call_id, rtmp_stream, schedule_date, story_owner_type, story_owner_id, story_id, story_messages_enabled, story_message_min_stars`
 
 const groupCallParticipantColumns = `call_id, user_id, join_as_channel_id, ssrc, join_date, active_date, muted, muted_by_admin,
 volume_by_admin, raise_hand_rating, video_json, presentation_json, public_key, join_block, left_call, last_check_date`
 
 func scanGroupCall(row rowScanner) (domain.GroupCall, error) {
 	var c domain.GroupCall
-	var kind, state string
+	var kind, state, storyOwnerType string
 	if err := row.Scan(
 		&c.ID, &c.AccessHash, &c.ChannelID, &c.CreatorUserID, &kind, &state, &c.Title, &c.JoinMuted,
 		&c.Version, &c.ParticipantsCount, &c.CreatedAt, &c.DiscardedAt, &c.Duration, &c.StartedMsgID,
-		&c.InviteSlug, &c.InviteLink, &c.RandomID, &c.MigratedFromPhoneCallID, &c.RtmpStream, &c.ScheduleDate,
+		&c.InviteSlug, &c.InviteLink, &c.RandomID, &c.MigratedFromPhoneCallID, &c.RtmpStream, &c.ScheduleDate, &storyOwnerType, &c.StoryOwner.ID, &c.StoryID, &c.StoryMessagesEnabled, &c.StoryMessageMinStars,
 	); err != nil {
 		return domain.GroupCall{}, err
 	}
+	c.StoryOwner.Type = domain.PeerType(storyOwnerType)
 	c.Kind = domain.GroupCallKind(kind)
 	c.State = domain.GroupCallState(state)
 	return c, nil
@@ -69,15 +70,16 @@ func prefixedGroupCallColumns(alias string) string {
 func scanGroupCallInviteJoined(row rowScanner) (domain.GroupCall, domain.GroupCallInvite, error) {
 	var c domain.GroupCall
 	var inv domain.GroupCallInvite
-	var kind, state, status string
+	var kind, state, status, storyOwnerType string
 	if err := row.Scan(
 		&c.ID, &c.AccessHash, &c.ChannelID, &c.CreatorUserID, &kind, &state, &c.Title, &c.JoinMuted,
 		&c.Version, &c.ParticipantsCount, &c.CreatedAt, &c.DiscardedAt, &c.Duration, &c.StartedMsgID,
-		&c.InviteSlug, &c.InviteLink, &c.RandomID, &c.MigratedFromPhoneCallID, &c.RtmpStream, &c.ScheduleDate,
+		&c.InviteSlug, &c.InviteLink, &c.RandomID, &c.MigratedFromPhoneCallID, &c.RtmpStream, &c.ScheduleDate, &storyOwnerType, &c.StoryOwner.ID, &c.StoryID, &c.StoryMessagesEnabled, &c.StoryMessageMinStars,
 		&inv.CallID, &inv.InviterUserID, &inv.InviteeUserID, &inv.MessageID, &status, &inv.Video, &inv.CreatedAt, &inv.UpdatedAt,
 	); err != nil {
 		return domain.GroupCall{}, domain.GroupCallInvite{}, err
 	}
+	c.StoryOwner.Type = domain.PeerType(storyOwnerType)
 	c.Kind = domain.GroupCallKind(kind)
 	c.State = domain.GroupCallState(state)
 	inv.Status = domain.GroupCallInviteStatus(status)
@@ -542,6 +544,14 @@ RETURNING `+groupCallParticipantColumns, req.CallID, mediaTargets, req.Now)
 }
 
 func (s *GroupCallStore) DiscardGroupCall(ctx context.Context, callID int64, now int) (domain.GroupCall, []domain.GroupCallParticipant, error) {
+	return s.discardGroupCall(ctx, callID, now, false)
+}
+
+func (s *GroupCallStore) DiscardUnhostedLiveStory(ctx context.Context, callID int64, now int) (domain.GroupCall, []domain.GroupCallParticipant, error) {
+	return s.discardGroupCall(ctx, callID, now, true)
+}
+
+func (s *GroupCallStore) discardGroupCall(ctx context.Context, callID int64, now int, unhostedLiveStory bool) (domain.GroupCall, []domain.GroupCallParticipant, error) {
 	tx, err := s.begin(ctx, "discard group call")
 	if err != nil {
 		return domain.GroupCall{}, nil, err
@@ -558,6 +568,20 @@ func (s *GroupCallStore) DiscardGroupCall(ctx context.Context, callID int64, now
 	}
 	if !call.Active() {
 		return domain.GroupCall{}, nil, domain.ErrGroupCallDiscarded
+	}
+	if unhostedLiveStory {
+		if !call.LiveStory() {
+			return domain.GroupCall{}, nil, domain.ErrGroupCallInvalid
+		}
+		var hosted bool
+		if err := tx.QueryRow(ctx, `
+SELECT EXISTS(SELECT 1 FROM group_call_participants WHERE call_id=$1 AND user_id=$2 AND NOT left_call)`,
+			call.ID, call.CreatorUserID).Scan(&hosted); err != nil {
+			return domain.GroupCall{}, nil, err
+		}
+		if hosted {
+			return domain.GroupCall{}, nil, domain.ErrGroupCallAlreadyStarted
+		}
 	}
 	rows, err := tx.Query(ctx, `
 UPDATE group_call_participants
@@ -588,6 +612,11 @@ WHERE call_id = $1
 RETURNING `+groupCallColumns, callID, now))
 	if err != nil {
 		return domain.GroupCall{}, nil, fmt.Errorf("discard group call: %w", err)
+	}
+	if call.LiveStory() {
+		if err := endLiveStoryTx(ctx, tx, call, now); err != nil {
+			return domain.GroupCall{}, nil, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.GroupCall{}, nil, fmt.Errorf("commit discard group call: %w", err)
@@ -818,8 +847,8 @@ func (s *GroupCallStore) ResetAllParticipants(ctx context.Context, now int) ([]d
 	rows, err := s.db.Query(ctx, `
 SELECT DISTINCT c.call_id
 FROM group_calls c
-JOIN group_call_participants p ON p.call_id = c.call_id AND NOT p.left_call
-WHERE c.state = 'active'`)
+LEFT JOIN group_call_participants p ON p.call_id = c.call_id AND NOT p.left_call
+WHERE c.state = 'active' AND (c.kind = 'live_story' OR p.user_id IS NOT NULL)`)
 	if err != nil {
 		return nil, fmt.Errorf("list active group calls: %w", err)
 	}
@@ -857,15 +886,15 @@ UPDATE group_calls
 SET participants_count = 0,
     version = version + 1,
     state = CASE
-        WHEN kind = 'conference' AND state = 'active' THEN 'discarded'
+        WHEN kind IN ('conference', 'live_story') AND state = 'active' THEN 'discarded'
         ELSE state
     END,
     discarded_at = CASE
-        WHEN kind = 'conference' AND state = 'active' THEN $2
+        WHEN kind IN ('conference', 'live_story') AND state = 'active' THEN $2
         ELSE discarded_at
     END,
     duration = CASE
-        WHEN kind = 'conference' AND state = 'active' THEN GREATEST(0, $2 - created_at)
+        WHEN kind IN ('conference', 'live_story') AND state = 'active' THEN GREATEST(0, $2 - created_at)
         ELSE duration
     END
 WHERE call_id = $1
@@ -873,6 +902,12 @@ RETURNING `+groupCallColumns, callID, now))
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return out, fmt.Errorf("reset group call version: %w", err)
+		}
+		if call.LiveStory() {
+			if err := endLiveStoryTx(ctx, tx, call, now); err != nil {
+				_ = tx.Rollback(ctx)
+				return out, err
+			}
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return out, fmt.Errorf("commit reset group call: %w", err)

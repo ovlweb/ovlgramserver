@@ -140,3 +140,23 @@ func (r *Router) pushBotCommandsChanged(ctx context.Context, botUserID int64, co
 		r.pushUserMessage(ctx, userID, "push bot commands", update)
 	}
 }
+
+func (r *Router) invalidateBotPresentation(ctx context.Context, id int64) {
+	if svc, ok := r.deps.Users.(interface{ InvalidateBotPresentation(context.Context, int64) }); ok {
+		svc.InvalidateBotPresentation(ctx, id)
+	}
+	r.invalidateRegistryProjection(domain.Peer{Type: domain.PeerTypeUser, ID: id})
+}
+
+// NotifyBotProfileChanged asks each viewer to fetch a complete bot profile.
+// Reusing an owner's projection for other clients could leak viewer-specific fields.
+func (r *Router) NotifyBotProfileChanged(ctx context.Context, id int64) {
+	r.invalidateBotPresentation(ctx, id)
+	if r.deps.Bots == nil {
+		return
+	}
+	if p, ok, e := r.deps.Bots.BotInfo(ctx, id); e == nil && ok && p.OwnerUserID != 0 {
+		r.pushUserUpdates(ctx, p.OwnerUserID, &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateUser{UserID: id}}, Date: int(r.clock.Now().Unix())})
+	}
+	r.pushPeerPhotoUpdate(ctx, id)
+}

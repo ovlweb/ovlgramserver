@@ -713,8 +713,12 @@ func TestChannelBoostUnlocksDefaultSendRestrictionRPC(t *testing.T) {
 	}
 	applyReq := &tg.PremiumApplyBoostRequest{Peer: inputPeerChannel(channel)}
 	applyReq.SetSlots([]int{domain.DefaultPremiumBoostSlotID})
-	if _, err := r.onPremiumApplyBoost(memberCtx, applyReq); err != nil {
+	applied, err := r.onPremiumApplyBoost(memberCtx, applyReq)
+	if err != nil {
 		t.Fatalf("apply member boost: %v", err)
+	}
+	if len(applied.Chats) != 1 || applied.Chats[0].(*tg.Channel).Level != domain.MaxDefaultPremiumBoostLevel {
+		t.Fatalf("first boost should return maximum level: %+v", applied.Chats)
 	}
 	full, err := r.onChannelsGetFullChannel(memberCtx, inputChannel(channel))
 	if err != nil {
@@ -1121,5 +1125,18 @@ func TestMessagesDeleteChatDeletesLegacyMegagroupRPC(t *testing.T) {
 	}
 	if ids := sessions.pushedUserIDs(); !slices.Contains(ids, friend.ID) {
 		t.Fatalf("pushed users = %v, want the member %d to get the tombstone", ids, friend.ID)
+	}
+}
+
+func TestFirstBoostMaxLevelInChannelAndGroup(t *testing.T) {
+	for _, group := range []bool{true, false} {
+		ch := domain.Channel{ID: 44, Broadcast: !group, Megagroup: group}
+		if _, has := tgChannel(1, ch, nil).GetLevel(); has {
+			t.Fatal("unboosted peer advertised a level")
+		}
+		ch.Boosted = true
+		if level, has := tgChannel(1, ch, nil).GetLevel(); !has || level != domain.MaxDefaultPremiumBoostLevel {
+			t.Fatalf("megagroup=%t level=%d, present=%t", group, level, has)
+		}
 	}
 }

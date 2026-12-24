@@ -853,13 +853,102 @@ func (r *Router) onStoriesStartLive(ctx context.Context, req *tg.StoriesStartLiv
 	if err != nil {
 		return nil, internalErr()
 	}
-	if _, err := r.storyVisibilityFromInputPrivacyRules(ctx, userID, req.PrivacyRules); err != nil {
+	visibility, err := r.storyVisibilityFromInputPrivacyRules(ctx, userID, req.PrivacyRules)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer); err != nil {
+	peer, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.Peer)
+	if err != nil {
 		return nil, err
 	}
-	return nil, methodInvalidErr()
+	stories, supported := r.deps.Stories.(interface {
+		CreateLiveStory(context.Context, int64, domain.StoryCreateRequest, domain.GroupCall) (domain.LiveStoryCreateResult, error)
+	})
+	if !supported || r.deps.GroupCalls == nil || r.deps.SFU == nil || !r.deps.SFU.Enabled() || req.RtmpStream {
+		return nil, methodInvalidErr()
+	}
+	userID, err = r.phoneRequireUser(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if r.userIsBot(ctx, userID) {
+		return nil, botMethodInvalidErr()
+	}
+	for _, rule := range visibility.Rules {
+		switch rule.Kind {
+		case domain.PrivacyRuleAllowAll, domain.PrivacyRuleAllowContacts, domain.PrivacyRuleAllowCloseFriends,
+			domain.PrivacyRuleAllowUsers, domain.PrivacyRuleDisallowUsers, domain.PrivacyRuleDisallowAll:
+		default:
+			return nil, privacyValueInvalidErr()
+		}
+	}
+	stars, _ := req.GetSendPaidMessagesStars()
+	comments, hasCommentsSetting := req.GetMessagesEnabled()
+	now := int(r.clock.Now().Unix())
+	res, err := stories.CreateLiveStory(ctx, userID, domain.StoryCreateRequest{
+		Owner: peer, RandomID: req.RandomID, Date: now, Period: 86400, Pinned: req.Pinned,
+		Public: visibility.Public, Contacts: visibility.Contacts, CloseFriends: visibility.CloseFriends,
+		SelectedContacts: visibility.SelectedContacts, NoForwards: req.Noforwards, PrivacyRules: visibility.Rules,
+		AllowUserIDs: visibility.AllowUserIDs, DisallowUserIDs: visibility.DisallowUserIDs,
+		Caption: req.Caption, Entities: domainMessageEntitiesForViewer(userID, req.Entities),
+	}, domain.GroupCall{ID: randomNonZeroInt64() & math.MaxInt64, AccessHash: randomNonZeroInt64(), CreatorUserID: userID,
+		StoryMessagesEnabled: !hasCommentsSetting || comments, StoryMessageMinStars: stars})
+	if err != nil {
+		var active domain.LiveStoryActiveError
+		if errors.As(err, &active) {
+			return nil, tgerr400(fmt.Sprintf("STORY_LIVE_ALREADY_%d", active.StoryID))
+		}
+		return nil, storyErr(err)
+	}
+	r.invalidateStoryProjectionCacheForPeer(peer)
+	if !res.Duplicate {
+		if err := r.recordStoryChange(ctx, userID, res.Story); err != nil {
+			return nil, err
+		}
+		if peer.Type == domain.PeerTypeUser {
+			before := res.Story
+			before.Deleted = true
+			if err := r.fanoutStoryPrivacyChange(ctx, userID, before, res.Story); err != nil {
+				return nil, err
+			}
+		} else if err := r.fanoutChannelLiveStory(ctx, userID, res.Story); err != nil {
+			return nil, err
+		}
+	}
+	out := r.tgStoryChangeUpdates(ctx, userID, peer, res.Story, req.RandomID, true, now)
+	if updates, ok := out.(*tg.Updates); ok {
+		updates.Updates = append(updates.Updates, groupCallUpdateFor(domain.Channel{}, res.Call, userID, true, r.cfg.PublicBaseURL))
+	}
+	return out, nil
+}
+
+func (r *Router) fanoutChannelLiveStory(ctx context.Context, originUserID int64, story domain.Story) error {
+	if r.deps.Channels == nil || r.deps.Updates == nil {
+		return nil
+	}
+	members, err := r.deps.Channels.ActiveMemberIDs(ctx, originUserID, story.Owner.ID, domain.MaxChannelRealtimeFanout)
+	if err != nil {
+		return internalErr()
+	}
+	now := int(r.clock.Now().Unix())
+	if story.Deleted {
+		now = 0 // The audience may still receive its story tombstone.
+	}
+	for _, viewerID := range members {
+		if viewerID == originUserID || viewerID == 0 {
+			continue
+		}
+		allowed, err := r.liveStoryVisibleTo(ctx, viewerID, story.Owner, story.ID, now)
+		if err != nil {
+			return internalErr()
+		}
+		if allowed {
+			if err := r.recordStoryFanout(ctx, viewerID, storyFanoutSnapshot(story)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validateStoriesStartLiveRequest(req *tg.StoriesStartLiveRequest) error {
@@ -2344,6 +2433,18 @@ func (r *Router) onStoriesDeleteStories(ctx context.Context, req *tg.StoriesDele
 		previousByID[story.ID] = story
 	}
 	for _, story := range res.Stories {
+		if previous := previousByID[story.ID]; previous.Media != nil && previous.Media.VideoStream != nil && r.deps.GroupCalls != nil {
+			callID := previous.Media.VideoStream.CallID
+			if r.deps.SFU != nil {
+				_ = r.deps.SFU.CloseRoom(ctx, callID)
+			}
+			call, participants, closeErr := r.deps.GroupCalls.Discard(ctx, callID, now)
+			if closeErr == nil {
+				r.pushConferenceGroupCallUpdateTo(ctx, call, groupCallParticipantUserIDs(participants))
+			} else if !errors.Is(closeErr, domain.ErrGroupCallDiscarded) {
+				r.log.Warn("close deleted live story", zap.Error(closeErr))
+			}
+		}
 		if err := r.recordStoryChange(ctx, userID, story); err != nil {
 			return nil, err
 		}

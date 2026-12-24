@@ -28,7 +28,7 @@ func TestGifBotRanksMatchesAndReturnsPlayableDocuments(t *testing.T) {
 	svc := NewService(nil, nil, nil, WithGifCatalogSource(gifCatalogTestSource{
 		entries: []domain.GifCatalogEntry{{ID: 1, Title: "Dog", DocumentID: 9}, {ID: 2, Title: "Cat wave", DocumentID: 9}}, docs: []domain.Document{doc},
 	}))
-	got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, "cat", "", nil)
+	got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, "cat", "")
 	if err != nil || !handled || got.QueryID != 0 || len(got.Results) != 2 {
 		t.Fatalf("OnInlineQuery = %+v,%v,%v", got, handled, err)
 	}
@@ -46,7 +46,7 @@ func TestGifBotSkipsEntryWithMissingDocument(t *testing.T) {
 		entries: []domain.GifCatalogEntry{{ID: 1, Title: "Missing", DocumentID: 99}, {ID: 2, Title: "Present", DocumentID: 9}},
 		docs:    []domain.Document{doc},
 	}))
-	got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, "", "", nil)
+	got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, "", "")
 	if err != nil || !handled {
 		t.Fatalf("handled=%v err=%v", handled, err)
 	}
@@ -87,7 +87,7 @@ func TestGifBotCategoryTapReturnsOnlyThatCategory(t *testing.T) {
 	}
 	ids := func(query string) []string {
 		t.Helper()
-		got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, query, "", nil)
+		got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, query, "")
 		if err != nil || !handled {
 			t.Fatalf("query %q: handled=%v err=%v", query, handled, err)
 		}
@@ -150,7 +150,7 @@ func TestGifBotPagesBigCategoryWithNextOffset(t *testing.T) {
 	}
 	page := func(q, offset string) domain.BotInlineResults {
 		t.Helper()
-		got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, q, offset, nil)
+		got, handled, err := svc.OnInlineQuery(context.Background(), domain.GifBotUserID, 42, q, offset)
 		if err != nil || !handled {
 			t.Fatalf("query %q offset %q: handled=%v err=%v", q, offset, handled, err)
 		}

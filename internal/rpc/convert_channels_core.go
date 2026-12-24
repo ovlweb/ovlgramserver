@@ -526,6 +526,9 @@ func tgChannel(viewerUserID int64, ch domain.Channel, self *domain.ChannelMember
 	if ch.ParticipantsCount > 0 {
 		out.SetParticipantsCount(ch.ParticipantsCount)
 	}
+	if ch.Boosted {
+		out.SetLevel(domain.MaxDefaultPremiumBoostLevel)
+	}
 	out.SetDefaultBannedRights(tgDefaultChatBannedRights(ch.DefaultBannedRights))
 	// 群通话 banner 数据源：call_active/call_not_empty flag（Android 对 flag 依赖
 	// 更重，call_not_empty 翻转时还会经 pushChannelStateToMembers 补推）。
@@ -993,6 +996,7 @@ func tgChatBannedRights(rights domain.ChannelBannedRights) tg.ChatBannedRights {
 
 func tgDefaultChatBannedRights(rights domain.ChannelBannedRights) tg.ChatBannedRights {
 	out := tgChatBannedRights(rights)
+	out.ChangeInfo = true // Only administrators can change chat information.
 	if out.UntilDate == 0 {
 		out.UntilDate = defaultChatBannedRightsUntilDate
 	}

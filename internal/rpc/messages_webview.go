@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/url"
 	"sort"
 	"strconv"
@@ -73,7 +75,7 @@ func (r *Router) onMessagesRequestWebView(ctx context.Context, req *tg.MessagesR
 		ReplyTo:    replyTo,
 		SendAs:     sendAs,
 	})
-	signedURL, err := webViewURLWithInitData(rawURL, session.BotQueryID, profile, user, startParam, req.Platform, now)
+	signedURL, err := webViewURLWithInitData(rawURL, session.BotQueryID, profile, user, startParam, req.Platform, now, clientSessionMetadataFromContext(ctx))
 	if err != nil {
 		return nil, internalErr()
 	}
@@ -101,6 +103,34 @@ func (r *Router) onMessagesRequestSimpleWebView(ctx context.Context, req *tg.Mes
 		return nil, botInvalidErr()
 	}
 	urlValue, ok := req.GetURL()
+	if ok && r.deps.Bots != nil && (bot.ID == domain.StickersBotUserID || bot.ID == domain.BotFatherUserID || bot.ID == domain.PremiumBotUserID || bot.ID == domain.PersonaliseBotUserID || bot.ID == domain.FragmentWalletBotUserID) {
+		profile, found, err := r.deps.Bots.BotInfo(ctx, bot.ID)
+		if err != nil || !found {
+			return nil, botInvalidErr()
+		}
+		if urlValue == profile.MenuButton.URL && validBotWebViewURL(profile, urlValue) {
+			if err := validateWebViewPlatform(req.Platform); err != nil {
+				return nil, err
+			}
+			u, err := r.deps.Users.Self(ctx, userID)
+			if err != nil {
+				return nil, internalErr()
+			}
+			param, err := webViewStartParam(req.GetStartParam)
+			if err != nil {
+				return nil, err
+			}
+			signed, err := webViewURLWithInitData(urlValue, strconv.FormatInt(randomNonZeroInt64(), 10), profile, u, param, req.Platform, r.clock.Now(), clientSessionMetadataFromContext(ctx))
+			if err != nil {
+				return nil, err
+			}
+			out := &tg.WebViewResultURL{URL: signed}
+			if req.Fullscreen {
+				out.SetFullscreen(true)
+			}
+			return out, nil
+		}
+	}
 	if !ok || validateInlineWebURL(urlValue, true) != nil {
 		return nil, urlInvalidErr()
 	}
@@ -192,7 +222,7 @@ func (r *Router) onMessagesRequestAppWebView(ctx context.Context, req *tg.Messag
 		StartParam:   startParam,
 		WriteAllowed: req.WriteAllowed,
 	})
-	signedURL, err := webViewURLWithInitData(rawURL, session.BotQueryID, profile, user, startParam, req.Platform, now)
+	signedURL, err := webViewURLWithInitData(rawURL, session.BotQueryID, profile, user, startParam, req.Platform, now, clientSessionMetadataFromContext(ctx))
 	if err != nil {
 		return nil, internalErr()
 	}
@@ -263,7 +293,7 @@ func (r *Router) onMessagesRequestMainWebView(ctx context.Context, req *tg.Messa
 		Source:     "main",
 		StartParam: startParam,
 	})
-	signedURL, err := webViewURLWithInitData(rawURL, session.BotQueryID, profile, user, startParam, req.Platform, now)
+	signedURL, err := webViewURLWithInitData(rawURL, session.BotQueryID, profile, user, startParam, req.Platform, now, clientSessionMetadataFromContext(ctx))
 	if err != nil {
 		return nil, internalErr()
 	}
@@ -464,7 +494,7 @@ func (r *Router) webViewBotAppFromInput(ctx context.Context, userID int64, input
 				return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", err
 			}
 		}
-		if domainApp.Inactive || validateInlineWebURL(domainApp.URL, true) != nil {
+		if domainApp.Inactive || !validBotWebViewURL(profile, domainApp.URL) {
 			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", botAppInvalidErr()
 		}
 		return bot, profile, domainApp, r.tgBotAppFromDomain(ctx, domainApp), domainApp.URL, nil
@@ -476,7 +506,7 @@ func (r *Router) webViewBotAppFromInput(ctx context.Context, userID int64, input
 		if err != nil {
 			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", internalErr()
 		}
-		if !found || domainApp.Inactive || validateInlineWebURL(domainApp.URL, true) != nil {
+		if !found || domainApp.Inactive {
 			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", botAppInvalidErr()
 		}
 		bot, found, err := r.deps.Users.ByID(ctx, userID, domainApp.BotUserID)
@@ -491,6 +521,9 @@ func (r *Router) webViewBotAppFromInput(ctx context.Context, userID int64, input
 			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", internalErr()
 		}
 		if !found {
+			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", botAppInvalidErr()
+		}
+		if !validBotWebViewURL(profile, domainApp.URL) {
 			return domain.User{}, domain.BotProfile{}, domain.BotApp{}, nil, "", botAppInvalidErr()
 		}
 		return bot, profile, domainApp, r.tgBotAppFromDomain(ctx, domainApp), domainApp.URL, nil
@@ -515,7 +548,7 @@ func (r *Router) ensureMenuBackedBotApp(ctx context.Context, bot domain.User, pr
 		Description:        profile.Description,
 		URL:                rawURL,
 		Main:               strings.EqualFold(shortName, "main"),
-		RequestWriteAccess: true,
+		RequestWriteAccess: !domain.IsChatMenuOnlyBot(bot.ID),
 	}
 	out, _, err := r.deps.Bots.UpsertBotApp(ctx, bot.ID, app)
 	if err != nil {
@@ -565,7 +598,7 @@ func webViewRequestURL(getURL func() (string, bool), fromBotMenu bool, profile d
 			return "", urlInvalidErr()
 		}
 	}
-	if validateInlineWebURL(rawURL, true) != nil {
+	if !validBotWebViewURL(profile, rawURL) {
 		return "", urlInvalidErr()
 	}
 	return rawURL, nil
@@ -575,10 +608,28 @@ func webViewMenuAppURL(profile domain.BotProfile, disabledErr error) (string, er
 	if profile.MenuButton.Type != domain.BotMenuButtonWebView || profile.MenuButton.URL == "" {
 		return "", disabledErr
 	}
-	if validateInlineWebURL(profile.MenuButton.URL, true) != nil {
+	if !validBotWebViewURL(profile, profile.MenuButton.URL) {
 		return "", disabledErr
 	}
 	return profile.MenuButton.URL, nil
+}
+
+func validBotWebViewURL(profile domain.BotProfile, raw string) bool {
+	if strings.HasSuffix(raw, fmt.Sprintf("/miniapps/hosted/%d/", profile.BotUserID)) && strings.HasPrefix(raw, "http://") {
+		u, e := url.Parse(raw)
+		return e == nil && net.ParseIP(u.Hostname()).IsLoopback() && u.User == nil && profile.MenuButton.Type == domain.BotMenuButtonWebView && profile.MenuButton.URL == raw
+	}
+	if domain.LocalServiceApp(profile.BotUserID, raw) {
+		return profile.MenuButton.Type == domain.BotMenuButtonWebView && profile.MenuButton.URL == raw
+	}
+	if profile.BotUserID == domain.FragmentWalletBotUserID || profile.BotUserID == domain.PersonaliseBotUserID {
+		_, valid := domain.FragmentWalletURL(raw)
+		if profile.BotUserID == domain.PersonaliseBotUserID {
+			valid = domain.PersonaliseURL(raw)
+		}
+		return valid && profile.MenuButton.Type == domain.BotMenuButtonWebView && raw == profile.MenuButton.URL
+	}
+	return validateInlineWebURL(raw, true) == nil
 }
 
 func validBotAppShortName(shortName string) bool {
@@ -684,14 +735,17 @@ func validateWebViewPlatform(platform string) error {
 	return nil
 }
 
-func webViewURLWithInitData(rawURL, botQueryID string, profile domain.BotProfile, user domain.User, startParam, platform string, now time.Time) (string, error) {
+func webViewURLWithInitData(rawURL, botQueryID string, profile domain.BotProfile, user domain.User, startParam, platform string, now time.Time, sessions ...domain.ClientSessionMetadata) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return "", err
 	}
-	initData, err := signedWebViewInitData(botQueryID, profile, user, startParam, now)
+	initData, err := signedWebViewInitData(botQueryID, profile, user, startParam, now, sessions...)
 	if err != nil {
 		return "", err
+	}
+	if (profile.BotUserID == domain.FragmentWalletBotUserID || profile.BotUserID == domain.PersonaliseBotUserID) && !validBotWebViewURL(profile, rawURL) {
+		return "", urlInvalidErr()
 	}
 	// Launch params go in the fragment, as Telegram sends them: the official
 	// telegram-web-app.js (and every SDK built on it) reads location.hash, so
@@ -709,8 +763,12 @@ func webViewURLWithInitData(rawURL, botQueryID string, profile domain.BotProfile
 	return parsed.String() + "#" + fragment, nil
 }
 
-func signedWebViewInitData(botQueryID string, profile domain.BotProfile, user domain.User, startParam string, now time.Time) (string, error) {
-	userJSON, err := json.Marshal(webViewInitUser{
+func signedWebViewInitData(botQueryID string, profile domain.BotProfile, user domain.User, startParam string, now time.Time, sessions ...domain.ClientSessionMetadata) (string, error) {
+	language := ""
+	if len(sessions) > 0 {
+		language = sessions[0].ClientLocale()
+	}
+	userJSON, err := json.Marshal(webViewInitUser{LanguageCode: language,
 		ID:        user.ID,
 		FirstName: user.FirstName,
 		LastName:  user.LastName,
@@ -732,10 +790,11 @@ func signedWebViewInitData(botQueryID string, profile domain.BotProfile, user do
 }
 
 type webViewInitUser struct {
-	ID        int64  `json:"id"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name,omitempty"`
-	Username  string `json:"username,omitempty"`
+	LanguageCode string `json:"language_code,omitempty"`
+	ID           int64  `json:"id"`
+	FirstName    string `json:"first_name"`
+	LastName     string `json:"last_name,omitempty"`
+	Username     string `json:"username,omitempty"`
 }
 
 func webViewInitDataHash(values url.Values, botToken string) string {

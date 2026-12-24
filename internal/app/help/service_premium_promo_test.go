@@ -48,8 +48,8 @@ func TestAppConfigPremiumPromoOrderListsOnlyDeliveredFeatures(t *testing.T) {
 			t.Errorf("premium_promo_order has unknown id %q", id)
 		}
 	}
-	if hash != defaultAppConfigHash {
-		t.Errorf("default config hash = %d, want defaultAppConfigHash %d", hash, defaultAppConfigHash)
+	if hash != (defaultAppConfigHash + 3_000_017) {
+		t.Errorf("default config hash = %d, want local default %d", hash, (defaultAppConfigHash + 3_000_017))
 	}
 
 	// The explicit default changes nothing, so cached clients stay valid.

@@ -11,6 +11,7 @@ import (
 
 	"telesrv/internal/domain"
 	"telesrv/internal/postresponse"
+	"telesrv/internal/store"
 )
 
 type accountDeletionService interface {
@@ -170,6 +171,7 @@ func (r *Router) invalidateDeletedUserProjectionFacts(userID int64) {
 		return
 	}
 	r.deps.UserProjectionFacts.InvalidateAccountFreezeFact(userID)
+	store.InvalidateCollectiblePhoneFact(r.deps.UserProjectionFacts, userID)
 }
 
 func accountDeletionErr(err error) error {

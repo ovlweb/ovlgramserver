@@ -73,11 +73,6 @@ func NewBotStore(users *UserStore) *BotStore {
 		BotUserID: domain.GifBotUserID, OwnerUserID: domain.GifBotUserID,
 		Description: "Search the server-curated GIF catalog.", InlinePlaceholder: "Search GIFs",
 	}
-	s.byID[domain.VenueBotUserID] = domain.BotProfile{
-		BotUserID: domain.VenueBotUserID, OwnerUserID: domain.VenueBotUserID,
-		Description: "Find places nearby. Data © OpenStreetMap contributors.", InlinePlaceholder: "Search places",
-		InlineGeo: true, Nochats: true,
-	}
 	return s
 }
 

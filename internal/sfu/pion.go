@@ -22,6 +22,7 @@ import (
 
 // PionConfig 是内嵌 SFU 的运行参数。
 type PionConfig struct {
+	ReplayFFmpegPath string
 	// UDPPort 是单 UDP 监听端口（pion ICE UDPMux，全部 endpoint 复用）。
 	UDPPort int
 	// AdvertiseIP 是写进下行 candidate 的客户端可达地址。⚠ 127.0.0.1 会让
@@ -49,8 +50,9 @@ type pionSFU struct {
 	cert        tls.Certificate
 	fingerprint string
 
-	mu    sync.Mutex
-	rooms map[int64]*room
+	mu         sync.Mutex
+	rooms      map[int64]*room
+	recordings map[int64]*liveStoryRecording
 
 	cancel context.CancelFunc
 }
@@ -115,11 +117,13 @@ func (p mediaPlan) shouldForward(ssrc uint32) bool {
 }
 
 type endpoint struct {
-	callID int64
-	userID int64
-	kind   EndpointKind
-	plan   mediaPlan
-	sfu    *pionSFU
+	listenOnly bool
+	recording  *liveStoryRecording
+	callID     int64
+	userID     int64
+	kind       EndpointKind
+	plan       mediaPlan
+	sfu        *pionSFU
 
 	agent  *ice.Agent
 	demux  *demuxer
@@ -220,15 +224,16 @@ func (s *pionSFU) Join(ctx context.Context, callID, userID int64, kind EndpointK
 		return ServerAnswer{}, fmt.Errorf("sfu: gather candidates: %w", err)
 	}
 	ep := &endpoint{
-		callID: callID,
-		userID: userID,
-		kind:   kind,
-		plan:   buildMediaPlan(offer),
-		sfu:    s,
-		agent:  agent,
-		closed: make(chan struct{}),
+		callID:     callID,
+		userID:     userID,
+		kind:       kind,
+		plan:       buildMediaPlan(offer),
+		listenOnly: offer.ListenOnly,
+		sfu:        s,
+		agent:      agent,
+		closed:     make(chan struct{}),
 	}
-	s.attachEndpoint(ep)
+	s.attachEndpoint(ep, offer.RecordLiveStory)
 	go ep.run(offer)
 	return ServerAnswer{
 		Ufrag:             localUfrag,
@@ -243,9 +248,25 @@ func (s *pionSFU) Join(ctx context.Context, callID, userID int64, kind EndpointK
 	}, nil
 }
 
-func (s *pionSFU) attachEndpoint(ep *endpoint) {
+func (s *pionSFU) attachEndpoint(ep *endpoint, recordLiveStory bool) {
 	key := epKey{userID: ep.userID, kind: ep.kind}
 	s.mu.Lock()
+	if recordLiveStory && !ep.listenOnly && ep.kind == EndpointMain {
+		if s.recordings == nil {
+			s.recordings = make(map[int64]*liveStoryRecording)
+		}
+		recording := s.recordings[ep.callID]
+		if recording == nil {
+			var err error
+			recording, err = newLiveStoryRecording(s.cfg.ReplayFFmpegPath)
+			if err != nil {
+				s.log.Warn("start live story recording", zap.Int64("call_id", ep.callID), zap.Error(err))
+			} else {
+				s.recordings[ep.callID] = recording
+			}
+		}
+		ep.recording = recording
+	}
 	rm, ok := s.rooms[ep.callID]
 	if !ok {
 		rm = &room{callID: ep.callID, endpoints: make(map[epKey]*endpoint)}
@@ -300,11 +321,16 @@ func (s *pionSFU) CloseRoom(_ context.Context, callID int64) error {
 	s.mu.Lock()
 	rm := s.rooms[callID]
 	delete(s.rooms, callID)
+	recording := s.recordings[callID]
+	delete(s.recordings, callID)
 	s.mu.Unlock()
 	if rm != nil {
 		for _, ep := range rm.endpoints {
 			ep.close()
 		}
+	}
+	if recording != nil {
+		recording.discard()
 	}
 	return nil
 }
@@ -367,6 +393,9 @@ func (s *pionSFU) livenessLoop(ctx context.Context) {
 // （不重写 SSRC，扩展头随包透传——audio-level 即 speaking 指示数据源；
 // 观看屏幕共享也走观看者的主连接，presentation 连接不收任何远端流）。
 func (s *pionSFU) forwardRTP(from *endpoint, packet []byte) {
+	if from.listenOnly {
+		return
+	}
 	for _, ep := range s.mainTargets(from) {
 		ep.writeRTP(packet)
 	}
@@ -399,7 +428,7 @@ func (s *pionSFU) publisherBySSRC(callID int64, ssrc uint32) *endpoint {
 		return nil
 	}
 	for _, ep := range rm.endpoints {
-		if ep.plan.audioSSRC == ssrc || ep.plan.forward[ssrc] || ep.plan.drop[ssrc] {
+		if !ep.listenOnly && (ep.plan.audioSSRC == ssrc || ep.plan.forward[ssrc] || ep.plan.drop[ssrc]) {
 			return ep
 		}
 	}
@@ -549,6 +578,9 @@ func (ep *endpoint) readStream(stream *srtp.ReadStreamSRTP, ssrc uint32) {
 		ep.markActivity()
 		packet := make([]byte, n)
 		copy(packet, buf[:n])
+		if ep.recording != nil {
+			ep.recording.write(packet, ssrc == ep.plan.audioSSRC)
+		}
 		ep.sfu.forwardRTP(ep, packet)
 	}
 }

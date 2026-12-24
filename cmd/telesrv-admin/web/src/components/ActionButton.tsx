@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, errorMessage } from "../api";
 import { copyToClipboard } from "../clipboard";
+import { recoveryWords } from "../lib/cryptoWallet";
 import type { CommandResult } from "../types";
 import { Alert, JsonBlock } from "./ui";
 
@@ -20,7 +21,7 @@ export function ActionButton({
   onDone,
   onError,
   secretField,
-  previewRedact,
+  secretWords = false,
   renderTrigger
 }: {
   label: string;
@@ -49,9 +50,10 @@ export function ActionButton({
   // dump and rendered instead as its own copy-to-clipboard callout, so it
   // doesn't get lost among the other fields.
   secretField?: string;
-  // previewRedact names payload keys whose values (credentials typed into
-  // the form) the request preview shows as "(hidden)" instead.
-  previewRedact?: string[];
+  // secretWords shows the secret as numbered words to write down (a wallet
+  // recovery phrase) instead of masking it. It still lives only in this
+  // dialog's state and is dropped when the dialog closes.
+  secretWords?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -92,16 +94,11 @@ export function ActionButton({
   const triggerClass = `btn ${tone === "danger" ? "danger" : tone === "warn" ? "warn" : tone === "primary" ? "primary" : ""} ${compact ? "compact-btn" : ""}`;
   const previewPayload = useMemo(() => {
     try {
-      const p = payload();
-      if (!previewRedact?.length) return p;
-      // One level down too: update-server-env sends its keys inside "values".
-      const redact = (obj: Record<string, unknown>): Record<string, unknown> =>
-        Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, previewRedact.includes(k) && v ? "(hidden)" : v]));
-      return Object.fromEntries(Object.entries(redact(p)).map(([k, v]) => [k, v && typeof v === "object" && !Array.isArray(v) ? redact(v as Record<string, unknown>) : v]));
+      return payload();
     } catch (err) {
       return { payload_error: errorMessage(err) };
     }
-  }, [open, payload, previewRedact]);
+  }, [open, payload]);
 
   const secretValue = secretField && result?.details && typeof result.details[secretField] === "string"
     ? (result.details[secretField] as string)
@@ -176,7 +173,17 @@ export function ActionButton({
                 <div className="result-line"><span>{"Status"}</span><strong>{result.status}</strong></div>
                 <div className="result-line"><span>{"Dry-run"}</span><strong>{result.dry_run ? "Yes" : "No"}</strong></div>
                   <div className="result-message">{result.message || result.error}</div>
-                  {secretValue && (
+                  {secretValue && secretWords && (
+                    <div className="secret-reveal">
+                      <div className="secret-reveal-label">{"Write these words down on paper, in order, and keep them offline. Anyone who sees them can take the funds."}</div>
+                      <ol className="mnemonic-grid">
+                        {recoveryWords(secretValue).map((word, i) => (
+                          <li key={i}><span>{i + 1}</span><strong>{word}</strong></li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                  {secretValue && !secretWords && (
                     <div className="secret-reveal">
                       <div className="secret-reveal-label">{"One-time secret — copy it now, it won't be shown again"}</div>
                       <div className="secret-reveal-row">

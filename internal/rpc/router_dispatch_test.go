@@ -12,7 +12,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 	"go.uber.org/zap/zaptest/observer"
-	"reflect"
+
 	"sync"
 	appauth "telesrv/internal/app/auth"
 	appdialogs "telesrv/internal/app/dialogs"
@@ -1136,7 +1136,7 @@ func TestDispatchSingleflightsAuthUserLookupAcrossStartupRPCs(t *testing.T) {
 	}
 }
 
-func TestDispatchAnnouncesPresenceWhenSessionIdentityRestored(t *testing.T) {
+func TestDispatchDoesNotAnnounceBackgroundSession(t *testing.T) {
 	ctx := context.Background()
 	alice := domain.User{ID: 1000000001, AccessHash: 11, FirstName: "Alice"}
 	bob := domain.User{ID: 1000000002, AccessHash: 22, FirstName: "Bob"}
@@ -1186,18 +1186,8 @@ func TestDispatchAnnouncesPresenceWhenSessionIdentityRestored(t *testing.T) {
 	if auth.userIDCount != 1 {
 		t.Fatalf("user lookup count = %d, want one restored identity lookup", auth.userIDCount)
 	}
-	gotPushes := waitForPushedUserIDs(t, sessions, 2)
-	if !reflect.DeepEqual(gotPushes, []int64{bob.ID, alice.ID}) {
-		t.Fatalf("pushed users = %+v, want self and online private dialog peer once", gotPushes)
-	}
-	// 用 lastUserPush（PushToUser* 的内容）而非 snapshot().message：后者还会被
-	// pushOnlinePeerStatusesToCurrentSession 把 alice 的在线状态推给 bob 当前 session 覆盖。
-	update := pushedUserStatus(t, waitForLastUserPush(t, sessions))
-	if update.UserID != bob.ID {
-		t.Fatalf("status user = %d, want bob", update.UserID)
-	}
-	if status, ok := update.Status.(*tg.UserStatusOnline); !ok || status.Expires <= int(time.Now().Unix()) {
-		t.Fatalf("status = %#v, want online with future expires", update.Status)
+	if status := r.userPresenceStatus(bob.ID); status.Kind == domain.UserStatusOnline {
+		t.Fatal("help.getConfig incorrectly marked a restored session online")
 	}
 }
 
@@ -1330,8 +1320,6 @@ func TestTDesktopStartupRPCsEncode(t *testing.T) {
 		{name: "messages.getPeerDialogs", req: &tg.MessagesGetPeerDialogsRequest{Peers: []tg.InputDialogPeerClass{&tg.InputDialogPeer{Peer: &tg.InputPeerUser{UserID: domain.OfficialSystemUserID, AccessHash: domain.OfficialSystemUser().AccessHash}}}}},
 		{name: "messages.getAvailableReactions", req: &tg.MessagesGetAvailableReactionsRequest{}},
 		{name: "messages.getAvailableEffects", req: &tg.MessagesGetAvailableEffectsRequest{}},
-		{name: "messages.getVoipModels", req: &tg.MessagesGetVoipModelsRequest{Version: 1}},
-		{name: "messages.getShareThemeBackdrops", req: &tg.MessagesGetShareThemeBackdropsRequest{}},
 		{name: "messages.getStickers", req: &tg.MessagesGetStickersRequest{}},
 		{name: "messages.getArchivedStickers", req: &tg.MessagesGetArchivedStickersRequest{Limit: 20}},
 		{name: "messages.getMaskStickers", req: &tg.MessagesGetMaskStickersRequest{}},

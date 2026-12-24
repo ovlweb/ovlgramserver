@@ -52,6 +52,8 @@ var (
 
 // Config 是 Router 所需的服务端信息。
 type Config struct {
+	Promotion           domain.Promotion
+	Campaigns           func() []domain.AdCampaign
 	DC                  int
 	DefaultCountryCode  string // help.getNearestDc 返回的 ISO 3166-1 alpha-2 国家码。
 	IP                  string // 对外公布的 DC IP（写入 DCOptions）
@@ -229,7 +231,6 @@ type Router struct {
 	userFullProjectionCache      *userFullProjectionCache
 	peerSettingsProjectionCache  *peerSettingsProjectionCache
 	channelFullProjectionCache   *channelFullProjectionCache
-	deletedChannelTombstones     deletedChannelTombstoneLimiter
 	peerIdentityCache            *peerIdentityCache
 	availableReactionDocuments   availableReactionDocumentMapCache
 	emojiStickers                *emojiStickerIndex
@@ -315,9 +316,6 @@ type authUserCacheEntry struct {
 
 // New 创建 Router，由各业务域自行注册其 RPC handler（registerHelp/Auth/Users/Updates）。
 func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
-	if log != nil {
-		channelAccessHashMismatchLog.Store(log)
-	}
 	assertNoTypedNilDeps(deps)
 	appLinks, err := links.NewAppLinkBuilder(cfg.PublicAppScheme, cfg.PublicAppLinkBase)
 	if err != nil {
@@ -376,7 +374,7 @@ func New(cfg Config, deps Deps, log *zap.Logger, clk clock.Clock) *Router {
 	r.registerPhone(d)
 	r.registerEncrypted(d)
 	r.registerPayments(d)
-	r.registerWalletStub(d)
+	r.registerWallet(d)
 	r.registerStats(d)
 	r.registerPremium(d)
 	r.registerAiCompose(d)
@@ -488,9 +486,6 @@ func (r *Router) dispatchGeneratedSafely(ctx context.Context, method string, req
 	}()
 	result, err = r.dispatcher.Dispatch(ctx, request)
 	if err == nil && result != nil {
-		// Response boundary for bot profile flags: every user vector a result
-		// carries leaves with its bot_inline_* / bot_* profile flags, whichever
-		// builder projected it (see bot_profile_flags_outbound.go).
 		r.applyBotProfileFlagsToOutbound(ctx, result.CanonicalValue())
 	}
 	return result, err
@@ -613,7 +608,7 @@ func (r *Router) effectiveUserID(ctx context.Context, rawAuthKeyID, authKeyID [8
 			if userID == 0 {
 				if cachedUserID, ok := r.positiveCachedAuthUser(authKeyID); ok {
 					r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, cachedUserID)
-					r.announceSessionOnline(ctx, cachedUserID)
+					r.restoredSession(ctx, cachedUserID)
 					return cachedUserID, true, nil
 				}
 			}
@@ -640,7 +635,7 @@ func (r *Router) effectiveUserID(ctx context.Context, rawAuthKeyID, authKeyID [8
 		}
 		if found {
 			r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, userID)
-			r.announceSessionOnline(ctx, userID)
+			r.restoredSession(ctx, userID)
 		} else {
 			r.deps.Sessions.BindUserForAuthKey(rawAuthKeyID, sessionID, 0)
 		}

@@ -1,9 +1,12 @@
 package giftpack
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"testing"
@@ -344,5 +347,49 @@ func TestImportOnlyReportsUnknownTitles(t *testing.T) {
 	}
 	if status["Basic"] != "created" || status["Gone"] != "not_found" {
 		t.Fatalf("Gifts = %+v, want Basic created and Gone not_found", result.Gifts)
+	}
+}
+
+type countingPackPreparer struct {
+	*stargiftsapp.Service
+	calls int
+}
+
+func (p *countingPackPreparer) PreparePackAnimation(name string, data []byte) (domain.StarGiftAnimation, error) {
+	p.calls++
+	return p.Service.PreparePackAnimation(name, data)
+}
+
+func TestImportReusesValidatedNormalizedTGS(t *testing.T) {
+	var lottie, archive bytes.Buffer
+	if err := json.Compact(&lottie, testLottie()); err != nil {
+		t.Fatal(err)
+	}
+	gzipWriter := gzip.NewWriter(&archive)
+	if _, err := gzipWriter.Write(lottie.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	service := &countingPackPreparer{Service: newTestService(t)}
+	manifest := Manifest{PackName: "Shared art", Gifts: []GiftSpec{
+		{Title: "First", Stars: 10, BaseAnimation: "shared.tgs"},
+		{Title: "Second", Stars: 10, BaseAnimation: "shared.tgs"},
+	}}
+	assets := MapAssetResolver{"shared.tgs": archive.Bytes()}
+	result, err := Import(context.Background(), service, manifest, assets, ImportOptions{DryRun: true})
+	if err != nil || len(result.Gifts) != 2 || result.Gifts[0].Status != "would_create" ||
+		result.Gifts[1].Status != "would_create" || service.calls != 1 {
+		t.Fatalf("import = %+v, error = %v, preparations = %d", result, err, service.calls)
+	}
+	prepared, err := service.PreparePackAnimation("shared.tgs", archive.Bytes())
+	if err != nil || !bytes.Equal(prepared.TGS, archive.Bytes()) {
+		t.Fatalf("normalized TGS should retain its bytes: %v", err)
+	}
+	corrupt := append(append([]byte(nil), archive.Bytes()...), 1)
+	if _, err := service.PreparePackAnimation("shared.tgs", corrupt); err == nil {
+		t.Fatal("accepted trailing bytes after a valid TGS")
 	}
 }

@@ -1235,3 +1235,35 @@ func (s *MessageStore) countMessagesByUser(ctx context.Context, userID int64, fi
 		SavedReactionKeys:    savedReactionKeys,
 	})
 }
+
+// RepairBotInboxes catches pre-receipt deliveries and interrupted queue
+// workers. Restrict work to active bot inboxes with human senders.
+func (s *MessageStore) RepairBotInboxes(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, `SELECT d.user_id,d.peer_id,d.top_message_id FROM dialogs d
+ JOIN users b ON b.id=d.user_id AND b.is_bot AND b.deleted_at IS NULL
+ JOIN users u ON u.id=d.peer_id AND NOT u.is_bot AND u.deleted_at IS NULL
+ WHERE d.peer_type='user' AND d.unread_count>0 AND d.top_message_id>d.read_inbox_max_id
+ ORDER BY d.user_id,d.peer_id LIMIT 256`)
+	if err != nil {
+		return 0, err
+	}
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ReadHistoryRequest, error) {
+		req := domain.ReadHistoryRequest{Peer: domain.Peer{Type: domain.PeerTypeUser}}
+		err := row.Scan(&req.OwnerUserID, &req.Peer.ID, &req.MaxID)
+		return req, err
+	})
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, req := range pending {
+		read, err := s.ReadHistory(ctx, req)
+		if err != nil {
+			return count, err
+		}
+		if read.OutboxChanged {
+			count++
+		}
+	}
+	return count, nil
+}

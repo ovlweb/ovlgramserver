@@ -34,6 +34,9 @@ type GiftSpec struct {
 	ConvertStars         int64        `json:"convert_stars"`
 	BaseAnimation        string       `json:"base_animation"`
 	Limited              bool         `json:"limited,omitempty"`
+	SoldOut              bool         `json:"sold_out,omitempty"`
+	FirstSaleDate        int          `json:"first_sale_date,omitempty"`
+	LastSaleDate         int          `json:"last_sale_date,omitempty"`
 	AvailabilityTotal    int          `json:"availability_total,omitempty"`
 	Birthday             bool         `json:"birthday,omitempty"`
 	RequirePremium       bool         `json:"require_premium,omitempty"`
@@ -122,6 +125,9 @@ func ParseManifest(data []byte) (Manifest, error) {
 		}
 		if strings.TrimSpace(g.BaseAnimation) == "" {
 			return Manifest{}, fmt.Errorf("pack manifest: gift %q: base_animation is required", g.Title)
+		}
+		if g.SoldOut && (!g.Limited || g.AvailabilityTotal <= 0 || g.Auction) {
+			return Manifest{}, fmt.Errorf("pack manifest: gift %q: sold_out requires a limited non-auction gift with a supply cap", g.Title)
 		}
 		if g.Upgrade == nil {
 			continue

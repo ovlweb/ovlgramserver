@@ -60,6 +60,19 @@ func (s *Service) CreateStory(ctx context.Context, userID int64, req domain.Stor
 	return s.stories.CreateStory(ctx, req)
 }
 
+func (s *Service) CreateLiveStory(ctx context.Context, userID int64, req domain.StoryCreateRequest, call domain.GroupCall) (domain.LiveStoryCreateResult, error) {
+	if err := s.authorizeStoryOwner(ctx, userID, req.Owner, storyOwnerPost); err != nil {
+		return domain.LiveStoryCreateResult{}, err
+	}
+	store, ok := s.stories.(interface {
+		CreateLiveStory(context.Context, domain.StoryCreateRequest, domain.GroupCall) (domain.LiveStoryCreateResult, error)
+	})
+	if !ok {
+		return domain.LiveStoryCreateResult{}, domain.ErrStoryNotFound
+	}
+	return store.CreateLiveStory(ctx, req, call)
+}
+
 // UpsertStory stores a story snapshot. It is used by tests now and by the
 // publishing flow once sendStory/editStory are promoted from stubs.
 func (s *Service) UpsertStory(ctx context.Context, req domain.UpsertStoryRequest) (domain.Story, error) {

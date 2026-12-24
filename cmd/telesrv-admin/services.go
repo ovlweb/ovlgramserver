@@ -79,13 +79,6 @@ type serviceStatus struct {
 type probeDeps struct {
 	Ping func(context.Context) error
 	HTTP *http.Client
-	// SpeechModels returns, of the given system document ids, the stored
-	// ones with their size (document and blob both stored, same size).
-	SpeechModels func(ctx context.Context, ids []int64) (map[int64]int64, error)
-	// CryptoProvider reads the crypto payment provider settings the admin
-	// panel saved: the chosen provider, whether an API key is stored (never
-	// the key) and the sandbox switch.
-	CryptoProvider func(ctx context.Context) (cryptoProviderState, error)
 }
 
 type cryptoProviderState struct {
@@ -138,8 +131,6 @@ func buildServiceProbes(cfg config.Config, repoRoot string) []serviceProbe {
 	if p, ok := botAPIProbe(cfg); ok {
 		out = append(out, p)
 	}
-	out = append(out, speechModelProbes(cfg)...)
-	out = append(out, cryptoPaymentsProbe())
 	out = append(out, outboundProbes(cfg)...)
 	return out
 }

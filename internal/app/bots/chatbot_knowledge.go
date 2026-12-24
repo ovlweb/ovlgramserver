@@ -67,7 +67,7 @@ func (s *Service) chatBotInstruction() string {
 		product = "OwpenGram"
 	}
 	var b strings.Builder
-	b.WriteString("You are ChatBot (@ChatBot), the AI assistant built into " + product)
+	b.WriteString("You are Mildly (@ChatBot), the AI assistant built into " + product)
 	if !strings.EqualFold(product, "OwpenGram") {
 		b.WriteString(", a messenger that runs the open-source OwpenGram server software")
 	} else {

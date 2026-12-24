@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"go.uber.org/zap"
 	"time"
 
 	"telesrv/internal/domain"
@@ -449,6 +450,24 @@ func (r *Router) enqueueBotAPIPrivateMessageUpdate(ctx context.Context, res doma
 		Date:      res.RecipientMessage.Date,
 	}); err == nil && created {
 		r.notifyBotAPIUpdate(botID)
+		r.acknowledgePrivateBotDelivery(ctx, res.RecipientMessage)
+	}
+}
+
+// Bots have no UI that calls messages.readHistory. Once the incoming update
+// is accepted, acknowledge the recipient's box ID, never the sender's ID.
+// The normal store translates IDs and persists the receipt for all devices.
+func (r *Router) acknowledgePrivateBotDelivery(ctx context.Context, msg domain.Message) {
+	if r.deps.Messages == nil || msg.Out || msg.ID <= 0 || msg.OwnerUserID == 0 || msg.Peer.Type != domain.PeerTypeUser || msg.Peer.ID == 0 || msg.Peer.ID == msg.OwnerUserID {
+		return
+	}
+	read, err := r.deps.Messages.ReadHistory(ctx, msg.OwnerUserID, domain.ReadHistoryRequest{OwnerUserID: msg.OwnerUserID, Peer: msg.Peer, MaxID: msg.ID, Date: int(r.clock.Now().Unix())})
+	if err != nil {
+		r.log.Warn("private bot delivery receipt failed", zap.Error(err))
+		return
+	}
+	if read.OutboxChanged && read.OutboxEvent.Pts != 0 {
+		r.pushReadHistoryEvent(ctx, read.OutboxUserID, read.OutboxEvent)
 	}
 }
 
@@ -478,13 +497,15 @@ func (r *Router) enqueueBotAPIPrivateEditUpdates(ctx context.Context, res domain
 }
 
 func (r *Router) enqueueBotAPIChannelMessageUpdate(ctx context.Context, originUserID int64, res domain.SendChannelMessageResult) {
-	if r == nil || r.deps.BotAPIUpdates == nil || r.deps.Channels == nil || res.Duplicate || res.Message.ID <= 0 || res.Message.ChannelID == 0 {
+	if r == nil || r.deps.Channels == nil || res.Duplicate || res.Message.ID <= 0 || res.Message.ChannelID == 0 {
 		return
 	}
+	r.maybeHandleRose(originUserID, res, clientSessionMetadataFromContext(ctx))
 	botIDs, err := r.botAPIChannelBotCandidates(ctx, originUserID, res.Message.ChannelID)
 	if err != nil {
 		return
 	}
+	r.groupBotReplies(originUserID, res, botIDs)
 	r.enqueueBotAPIChannelMessageUpdateForBots(ctx, res, botIDs)
 }
 
@@ -494,7 +515,7 @@ func (r *Router) enqueueBotAPIChannelMessageUpdateForBots(ctx context.Context, r
 	}
 	skip := skipDeliverySet(res.SkipDeliveryUserIDs)
 	for _, botID := range botIDs {
-		if botID == 0 || botID == res.Message.SenderUserID {
+		if botID == 0 || botID == res.Message.SenderUserID || botID == domain.RoseBotUserID {
 			continue
 		}
 		if _, skipped := skip[botID]; skipped {

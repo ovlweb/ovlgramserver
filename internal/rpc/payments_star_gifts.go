@@ -1775,12 +1775,12 @@ func tgMessageActionStarGift(in *domain.MessageStarGiftAction) tg.MessageActionC
 	if in.FromUserID != 0 && !in.NameHidden {
 		action.SetFromID(&tg.PeerUser{UserID: in.FromUserID})
 	}
-	if in.PeerUserID != 0 {
-		action.SetPeer(&tg.PeerUser{UserID: in.PeerUserID})
-	} else if in.PeerChannelID != 0 {
+	// Private gifts are referenced by the recipient's message ID. Setting
+	// peer makes mobile clients build a chat reference with a zero saved ID.
+	if in.PeerChannelID != 0 {
 		action.SetPeer(&tg.PeerChannel{ChannelID: in.PeerChannelID})
 	}
-	if in.SavedID != 0 {
+	if in.PeerChannelID != 0 && in.SavedID != 0 {
 		action.SetSavedID(in.SavedID)
 	}
 	return action

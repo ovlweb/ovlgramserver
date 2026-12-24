@@ -449,10 +449,3 @@ func clientTelemetryError(err error) error {
 		return internalErr()
 	}
 }
-
-func (r *Router) onMessagesGetSponsoredMessages(ctx context.Context, req *tg.MessagesGetSponsoredMessagesRequest) (tg.MessagesSponsoredMessagesClass, error) {
-	if _, _, err := r.currentUserID(ctx); err != nil {
-		return nil, internalErr()
-	}
-	return &tg.MessagesSponsoredMessagesEmpty{}, nil
-}

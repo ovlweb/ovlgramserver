@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -117,9 +116,7 @@ func (r *Router) premiumPaymentForm(ctx context.Context, userID int64, input tg.
 		hasBot = hasBot || u.ID == botID
 	}
 	if !hasBot {
-		if bot, ok := domain.SystemUserByID(domain.PremiumBotUserID); ok {
-			users = append(users, bot)
-		}
+		users = append(users, domain.PremiumBotUser())
 	}
 	wireInvoice := tg.Invoice{
 		Currency: domain.PremiumCurrencyStars,
@@ -127,25 +124,13 @@ func (r *Router) premiumPaymentForm(ctx context.Context, userID int64, input tg.
 			Label:  invoice.Title,
 			Amount: invoice.AmountStars,
 		}},
-		TermsURL: r.cfg.PremiumTermsURL,
 	}
 	if invoice.Kind == domain.PremiumPurchaseSelf {
 		wireInvoice.SetSubscriptionPeriod(invoice.DurationDays * 24 * 60 * 60)
 	}
-	description := invoice.Description
-	if src, ok := r.deps.ServiceBotCallbacks.(premiumPaidStarsNotices); ok {
-		if paid, on := src.PaidStarsForPremium(ctx, userID); on {
-			stars := branding.StarsName()
-			note := fmt.Sprintf("Paid only with %s you bought: you have %d.", stars, paid)
-			if paid < invoice.AmountStars {
-				note = fmt.Sprintf("⚠️ Premium is paid only with %s you bought. You have %d of %d: top up first.", stars, paid, invoice.AmountStars)
-			}
-			description = strings.TrimSpace(description + "\n\n" + note)
-		}
-	}
 	return &tg.PaymentsPaymentFormStars{
 		FormID: form.ID, BotID: botID, Title: invoice.Title,
-		Description: description, Invoice: wireInvoice,
+		Description: invoice.Description, Invoice: wireInvoice,
 		Users: tgUsersForViewer(userID, users),
 	}, nil
 }
@@ -177,24 +162,10 @@ func (r *Router) sendPremiumStarsForm(ctx context.Context, userID, formID int64,
 		Date: int(r.clock.Now().Unix()),
 	})
 	if err != nil {
-		if errors.Is(err, domain.ErrStarsPaidOnly) {
-			if src, ok := r.deps.ServiceBotCallbacks.(premiumPaidStarsNotices); ok {
-				price := invoice.AmountStars
-				go src.NotifyPaidStarsRequired(context.WithoutCancel(ctx), userID, price)
-			}
-		}
 		return nil, premiumPaymentErr(err)
 	}
 	r.pushPremiumStatusUpdate(ctx, result.User)
 	return &tg.PaymentsPaymentResult{Updates: &tg.Updates{Date: int(r.clock.Now().Unix())}}, nil
-}
-
-// premiumPaidStarsNotices is the @PremiumBot side of the paid-only rule
-// (bots.Service): the bought-Stars budget for the checkout form and the chat
-// message after a refused payment.
-type premiumPaidStarsNotices interface {
-	PaidStarsForPremium(ctx context.Context, userID int64) (int64, bool)
-	NotifyPaidStarsRequired(ctx context.Context, userID, price int64)
 }
 
 // resolvePremiumInvoice prices and validates a checkout request; the amount,
@@ -278,7 +249,7 @@ func (r *Router) resolvePremiumInvoice(
 			return domain.PremiumInvoice{}, messageIDInvalidErr()
 		}
 		message := list.Messages[0]
-		if message.Peer != peer || message.Out || message.Media == nil ||
+		if message.Peer != peer || message.From != peer || message.Out || message.Media == nil ||
 			message.Media.Kind != domain.MessageMediaKindInvoice ||
 			message.Media.PremiumInvoice == nil ||
 			message.Media.PremiumInvoice.Kind != domain.PremiumPurchaseSelf {
@@ -455,7 +426,7 @@ func premiumPaymentErr(err error) error {
 		return starsFormAmountMismatchErr()
 	case err == domain.ErrPremiumInvoiceAlreadyPaid:
 		return tgerr.New(400, "INVOICE_ALREADY_PAID")
-	case err == domain.ErrStarsInsufficient, errors.Is(err, domain.ErrStarsPaidOnly):
+	case err == domain.ErrStarsInsufficient:
 		return balanceTooLowErr()
 	default:
 		if until, ok := err.(domain.PremiumSubscriptionActiveError); ok {

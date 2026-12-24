@@ -246,16 +246,6 @@ func (s *Service) ChangePhone(ctx context.Context, userID int64, authKeyID, orig
 		} else if found && existing.ID != userID {
 			return domain.PhoneChangeResult{}, domain.ErrPhoneNumberOccupied
 		}
-		// The login email follows the identity (below); refuse before
-		// changing anything if another account already uses it.
-		if s.passwords != nil {
-			if err := s.ensureLoginEmailAvailable(ctx, userID, email); err != nil {
-				if errors.Is(err, domain.ErrEmailOccupied) {
-					return domain.PhoneChangeResult{}, domain.ErrPhoneNumberOccupied
-				}
-				return domain.PhoneChangeResult{}, err
-			}
-		}
 		displayPhone, err := s.assignEmailSignupDisplayPhone(ctx)
 		if err != nil {
 			return domain.PhoneChangeResult{}, err
@@ -269,11 +259,6 @@ func (s *Service) ChangePhone(ctx context.Context, userID int64, authKeyID, orig
 	}
 	if s.userCache != nil && result.User.ID != 0 {
 		_ = s.userCache.Delete(ctx, []int64{result.User.ID})
-	}
-	if req.SignupEmail != "" {
-		if err := s.syncLoginEmailAfterRebind(ctx, userID, req.SignupEmail); err != nil {
-			return domain.PhoneChangeResult{}, err
-		}
 	}
 	return result, nil
 }
@@ -332,11 +317,11 @@ func (s *Service) assignEmailSignupDisplayPhone(ctx context.Context) (string, er
 
 // randomEmailSignupPhonePrefix mirrors auth.Service's identical helper
 // (unexported to each package, but must pick with the same fairness): pick
-// one entry at random from prefixes, falling back to the anonymous +0 range
-// (domain.AnonymousPhonePrefix) when the list is empty.
+// one entry at random from prefixes, falling back to domain.EmailPhonePrefix
+// ("888") when the list is empty.
 func randomEmailSignupPhonePrefix(prefixes []string) (string, error) {
 	if len(prefixes) == 0 {
-		return domain.AnonymousPhonePrefix, nil
+		return domain.EmailPhonePrefix, nil
 	}
 	if len(prefixes) == 1 {
 		return prefixes[0], nil

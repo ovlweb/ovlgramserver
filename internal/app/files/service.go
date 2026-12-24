@@ -102,11 +102,6 @@ type Service struct {
 	premiumPromo      domain.PremiumPromoCatalog
 	premiumPromoReady bool
 
-	// cloudFiles holds the posts of the cloud files channel
-	// (domain.CloudFilesChannelID), set once by SeedCloudFiles at startup.
-	cloudFilesMu sync.RWMutex
-	cloudFiles   []domain.CloudFilesPost
-
 	gifCatalog store.GifCatalogStore
 
 	// storageRetentionGlobalMaxAge/storageRetentionCategoryAges/

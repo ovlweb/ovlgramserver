@@ -125,6 +125,9 @@ func Flags(sp GiftSpec) []string {
 	case sp.Limited || sp.AvailabilityTotal > 0:
 		out = append(out, fmt.Sprintf("limited · %d", sp.AvailabilityTotal))
 	}
+	if sp.SoldOut {
+		out = append(out, "sold out")
+	}
 	if sp.RequirePremium {
 		out = append(out, "premium only")
 	}

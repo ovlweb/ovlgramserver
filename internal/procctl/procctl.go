@@ -22,8 +22,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
+	"telesrv/internal/domain"
 	"time"
 
 	"telesrv/internal/config"
@@ -331,8 +333,10 @@ func (m *Manager) RestartServer() error {
 var (
 	activeFieldRe    = regexp.MustCompile(`^(TELESRV_[A-Z0-9_]+)=(.*)$`)
 	commentedFieldRe = regexp.MustCompile(`^#\s*(TELESRV_[A-Z0-9_]+)=(.*)$`)
+	// CRYPTOPAY_RPC_URL often embeds a provider API key; CRYPTOPAY_XPUB is
+	// not a secret but reveals every deposit address (and so every payment);
 	// CRYPTOPAY_WALLET_KEY decrypts the server wallet's recovery phrase.
-	sensitiveKeyRe = regexp.MustCompile(`(PASSWORD|SECRET|_TOKEN|API_KEY|CRYPTOPAY_WALLET_KEY)`)
+	sensitiveKeyRe = regexp.MustCompile(`(PASSWORD|SECRET|_TOKEN|API_KEY|CRYPTOPAY_RPC_URL|CRYPTOPAY_XPUB|CRYPTOPAY_WALLET_KEY)`)
 	// sensitiveKeyExceptRe excludes names that trip sensitiveKeyRe on the
 	// word "SECRET" while meaning Telegram's secret-chat feature, not a
 	// credential (e.g. TELESRV_SECRET_CHAT_DELETE_FILE_AFTER_DOWNLOAD) --
@@ -348,6 +352,7 @@ type EnvField struct {
 	Description      string `json:"description"`
 	EnabledByDefault bool   `json:"enabled_by_default"`
 	Sensitive        bool   `json:"sensitive"`
+	Configured       bool   `json:"configured,omitempty"`
 	// Value is the field's current effective value: from .env when set,
 	// otherwise DefaultValue (only when EnabledByDefault), else empty --
 	// exactly current_env_values()'s semantics in server-panel.py.
@@ -378,6 +383,18 @@ func (m *Manager) ReadEnvGroups() ([]EnvGroup, error) {
 		return nil, err
 	}
 
+	// Present the legacy single ad and configured campaigns as one editable list.
+	if id, err := strconv.ParseInt(envValues["TELESRV_AD_CHANNEL_ID"], 10, 64); err == nil && id > 0 {
+		ads, err := domain.ParseAdCampaigns(envValues["TELESRV_AD_CAMPAIGNS"])
+		if err == nil {
+			promotion := domain.Promotion{Ads: ads, AdChannelID: id, AdTitle: envValues["TELESRV_AD_TITLE"], AdText: envValues["TELESRV_AD_TEXT"], AdURL: envValues["TELESRV_AD_URL"]}
+			data, err := json.Marshal(promotion.Campaigns())
+			if err != nil {
+				return nil, err
+			}
+			envValues["TELESRV_AD_CAMPAIGNS"] = string(data)
+		}
+	}
 	var groups []EnvGroup
 	var current *EnvGroup
 	var pending []string
@@ -397,12 +414,20 @@ func (m *Manager) ReadEnvGroups() ([]EnvGroup, error) {
 				value = ""
 			}
 		}
+		configured := false
+		privateValue := key == "TELESRV_ASR_API_KEY" || strings.HasPrefix(key, "TELESRV_AI_") && strings.HasSuffix(key, "_API_KEY") ||
+			key == "TELESRV_WALLET_CRYPTO_RPC_URL"
+		if privateValue {
+			configured = strings.TrimSpace(value) != ""
+			value = ""
+		}
 		current.Fields = append(current.Fields, EnvField{
 			Key:              key,
 			DefaultValue:     defaultValue,
 			Description:      description,
 			EnabledByDefault: enabledByDefault,
-			Sensitive:        sensitiveKeyRe.MatchString(key) && !sensitiveKeyExceptRe.MatchString(key),
+			Configured:       configured,
+			Sensitive:        privateValue || sensitiveKeyRe.MatchString(key) && !sensitiveKeyExceptRe.MatchString(key),
 			Value:            value,
 		})
 	}
@@ -499,6 +524,12 @@ func (m *Manager) readEnvFile() (map[string]string, error) {
 // is uncommented when given a non-empty value and left as-is when given an
 // empty one.
 func (m *Manager) WriteEnvValues(values map[string]string) error {
+	for key, value := range values {
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return fmt.Errorf("invalid line break or null character in %s", key)
+		}
+	}
+
 	if _, err := m.MigrateEnv(); err != nil {
 		return err
 	}
@@ -566,6 +597,37 @@ func (m *Manager) envCandidate(values map[string]string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if raw, ok := values["TELESRV_AD_CAMPAIGNS"]; ok {
+		if _, err := domain.ParseAdCampaigns(raw); err != nil {
+			return nil, err
+		}
+		// A deleted legacy ad must stay deleted after restart.
+		for _, key := range []string{"TELESRV_AD_CHANNEL_ID", "TELESRV_AD_TITLE", "TELESRV_AD_TEXT", "TELESRV_AD_URL"} {
+			delete(existing, key)
+		}
+	}
+	for key := range values {
+		if !strings.HasPrefix(key, "TELESRV_AD_") || key == "TELESRV_AD_CAMPAIGNS" {
+			continue
+		}
+		legacy := func(k string) string {
+			if v, ok := values[k]; ok {
+				return v
+			}
+			return existing[k]
+		}
+		id := legacy("TELESRV_AD_CHANNEL_ID")
+		if id != "" {
+			channel, err := strconv.ParseInt(id, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("invalid advertising channel ID")
+			}
+			if err := (domain.Promotion{AdChannelID: channel, AdTitle: legacy("TELESRV_AD_TITLE"), AdText: legacy("TELESRV_AD_TEXT"), AdURL: legacy("TELESRV_AD_URL")}).Validate(); err != nil {
+				return nil, err
+			}
+		}
+		break
+	}
 	lines := strings.Split(string(tmplData), "\n")
 	// Split() on a trailing "\n" leaves one empty trailing element; drop it
 	// so the join below doesn't add a spurious blank line before the final
@@ -610,7 +672,19 @@ func (m *Manager) envCandidate(values map[string]string) ([]byte, error) {
 		}
 		out = append(out, raw)
 	}
-	return []byte(strings.Join(out, "\n") + "\n"), nil
+	// Self-hosted providers can add keys beyond those listed in the template.
+	var custom []string
+	for key, value := range existing {
+		if !seen[key] && strings.HasPrefix(key, "TELESRV_") {
+			custom = append(custom, key+"="+value)
+		}
+	}
+	if len(custom) > 0 {
+		sort.Strings(custom)
+		out = append(out, "", "# Existing settings outside the template")
+		out = append(out, custom...)
+	}
+		return []byte(strings.Join(out, "\n") + "\n"), nil
 }
 
 // StopChildren stops owpengram-server and owpengram-admin-panel; the

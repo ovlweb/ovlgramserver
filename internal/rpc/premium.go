@@ -104,7 +104,7 @@ func (r *Router) onPremiumApplyBoost(ctx context.Context, req *tg.PremiumApplyBo
 		return nil, limitInvalidErr()
 	}
 	for _, slot := range slots {
-		if slot != domain.DefaultPremiumBoostSlotID {
+		if !domain.IsBasePremiumBoostSlot(slot) {
 			return nil, tgerr400("SLOTS_INVALID")
 		}
 	}
@@ -119,6 +119,16 @@ func (r *Router) onPremiumApplyBoost(ctx context.Context, req *tg.PremiumApplyBo
 	my, err := r.deps.Channels.ApplyPremiumBoost(ctx, userID, view.Channel.ID, slots, int(time.Now().Unix()), premiumUntil)
 	if err != nil {
 		return nil, premiumBoostErr(err)
+	}
+	// Refresh the level cached by other members on the first active boost.
+	// The booster receives the updated channel in the RPC response.
+	if !view.Channel.Boosted {
+		for _, ch := range my.Channels {
+			if ch.ID == view.Channel.ID && ch.Boosted {
+				r.pushChannelStateToMembers(ctx, userID, ch)
+				break
+			}
+		}
 	}
 	return r.tgPremiumMyBoosts(ctx, userID, my), nil
 }
@@ -359,8 +369,6 @@ func premiumBoostErr(err error) error {
 		return tgerr400("BOOST_NOT_MODIFIED")
 	case errors.Is(err, domain.ErrChannelAdminRequired):
 		return tgerr400("CHAT_ADMIN_REQUIRED")
-	case errors.Is(err, domain.ErrChannelDeleted):
-		return tgerr400("CHANNEL_PRIVATE")
 	case errors.Is(err, domain.ErrChannelInvalid):
 		return tgerr400("CHANNEL_INVALID")
 	case errors.Is(err, domain.ErrChannelPrivate):

@@ -26,11 +26,11 @@ ALTER TABLE public.attach_menu_bots
 
 DELETE FROM public.attach_menu_user_states
 WHERE bot_user_id IN (777000, 93372553, 1063110917, 1250000007, 1250000011,
-                      1250000013, 1250000015, 1250000017, 1250000019);
+                      1250000013, 1250000015, 1250000017, 1250000018, 1250000019, 1250000020);
 
 DELETE FROM public.attach_menu_bots
 WHERE bot_user_id IN (777000, 93372553, 1063110917, 1250000007, 1250000011,
-                      1250000013, 1250000015, 1250000017, 1250000019);
+                      1250000013, 1250000015, 1250000017, 1250000018, 1250000019, 1250000020);
 
 UPDATE public.attach_menu_bots a
 SET review_status = 'approved',

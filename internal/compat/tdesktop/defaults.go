@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	appConfigHash     = 20 // app config 内容变更时必须递增，否则缓存端只会收到 notModified。
+	appConfigHash     = 21 // app config 内容变更时必须递增，否则缓存端只会收到 notModified。
 	countriesListHash = 1
 	timezonesListHash = 1
 )
@@ -28,14 +28,11 @@ func AppConfig(hash int) tg.HelpAppConfigClass {
 func readMarkAppConfig(mapboxToken string) *tg.JSONObject {
 	values := []tg.JSONObjectValue{
 		{Key: "chat_read_mark_size_threshold", Value: &tg.JSONNumber{Value: 50}},
+		{Key: "news_feed", Value: &tg.JSONString{Value: "disabled"}},
 		{Key: "chat_read_mark_expire_period", Value: &tg.JSONNumber{Value: 604800}},
 		{Key: "pm_read_date_expire_period", Value: &tg.JSONNumber{Value: 604800}},
 		{Key: "quote_length_max", Value: &tg.JSONNumber{Value: 1024}},
-		// No anti-spam engine runs here (channels.toggleAntiSpam only stores
-		// the flag), so the "Aggressive Anti-Spam" switch is hidden: web and
-		// iOS hide it below this size; OwpenGram desktop/Android treat
-		// >= 1e9 as "not offered" (see release/CLIENT_CUSTOMIZATIONS.md).
-		{Key: "telegram_antispam_group_size_min", Value: &tg.JSONNumber{Value: 1000000000}},
+		{Key: "telegram_antispam_group_size_min", Value: &tg.JSONNumber{Value: 200}},
 		{Key: "telegram_antispam_user_id", Value: &tg.JSONString{Value: "5434988373"}},
 		{Key: "fragment_prefixes", Value: &tg.JSONArray{Value: []tg.JSONValueClass{
 			&tg.JSONString{Value: "888"},
@@ -48,7 +45,7 @@ func readMarkAppConfig(mapboxToken string) *tg.JSONObject {
 		// stargifts_blocked=false：DrKLO 缺省 stargiftsBlocked=true 会隐藏 star gift 送礼网格。
 		{Key: "stargifts_blocked", Value: &tg.JSONBool{Value: false}},
 		{Key: "giveaway_gifts_purchase_available", Value: &tg.JSONBool{Value: true}},
-		{Key: "giveaway_boosts_per_premium", Value: &tg.JSONNumber{Value: 4}},
+		{Key: "giveaway_boosts_per_premium", Value: &tg.JSONNumber{Value: 5}},
 		{Key: "giveaway_countries_max", Value: &tg.JSONNumber{Value: 10}},
 		{Key: "giveaway_add_peers_max", Value: &tg.JSONNumber{Value: 10}},
 		{Key: "giveaway_period_max", Value: &tg.JSONNumber{Value: 604800}},
@@ -83,7 +80,7 @@ func readMarkAppConfig(mapboxToken string) *tg.JSONObject {
 		{Key: "starref_max_commission_permille", Value: &tg.JSONNumber{Value: domain.StarRefMaxCommissionPermille}},
 		{Key: "starref_start_param_prefixes", Value: tgStringArray([]string{domain.StarRefStartPrefix})},
 		// can_edit_factcheck: without it tdesktop/WebK never show "Add Fact-Check".
-		{Key: "can_edit_factcheck", Value: &tg.JSONBool{Value: true}},
+		{Key: "can_edit_factcheck", Value: &tg.JSONBool{Value: false}},
 		{Key: "factcheck_length_limit", Value: &tg.JSONNumber{Value: float64(domain.MaxFactCheckTextLength)}},
 		// wallet_available=false: tdesktop shows the "Money" TON wallet unless this
 		// is false (Android only in debug builds). The server runs no wallet; the

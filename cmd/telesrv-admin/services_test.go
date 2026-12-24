@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"telesrv/internal/config"
-	"telesrv/internal/seed/speechmodels"
 )
 
 func baseServicesConfig() config.Config {
@@ -44,7 +43,7 @@ func probeIDs(probes []serviceProbe) []string {
 
 func TestBuildServiceProbesShowsOnlyConfiguredServices(t *testing.T) {
 	cfg := baseServicesConfig()
-	if got := strings.Join(probeIDs(buildServiceProbes(cfg, t.TempDir())), ","); got != "database,speech-models,crypto-payments" {
+	if got := strings.Join(probeIDs(buildServiceProbes(cfg, t.TempDir())), ","); got != "database" {
 		t.Fatalf("defaults: rows = %q, want only database (built-in AI, no ASR, no email, local disk, no Bot API)", got)
 	}
 
@@ -62,7 +61,7 @@ func TestBuildServiceProbesShowsOnlyConfiguredServices(t *testing.T) {
 	cfg.S3Bucket = "media"
 	cfg.BotAPIAddr = ":8081"
 	probes := buildServiceProbes(cfg, t.TempDir())
-	if got, want := strings.Join(probeIDs(probes), ","), "database,ai:llm,transcription,mail,object-storage,bot-api,speech-models,crypto-payments"; got != want {
+	if got, want := strings.Join(probeIDs(probes), ","), "database,ai:llm,transcription,mail,object-storage,bot-api"; got != want {
 		t.Fatalf("rows = %q, want %q", got, want)
 	}
 	for _, p := range probes {
@@ -98,7 +97,7 @@ func TestBuildServiceProbesWebhookAndRemoteProvider(t *testing.T) {
 	cfg.PhoneCodeDeliveryProvider = "webhook"
 	cfg.OTPWebhookURL = "https://hooks.example.com/otp?token=hook-secret"
 	probes := buildServiceProbes(cfg, t.TempDir())
-	if got, want := strings.Join(probeIDs(probes), ","), "database,ai:gemini,otp-webhook,speech-models,crypto-payments"; got != want {
+	if got, want := strings.Join(probeIDs(probes), ","), "database,ai:gemini,otp-webhook"; got != want {
 		t.Fatalf("rows = %q, want %q", got, want)
 	}
 	for _, p := range probes {
@@ -133,8 +132,6 @@ func TestServiceRowsNeverCarrySecrets(t *testing.T) {
 	cfg.MapTilesEnabled = true
 	cfg.MapTileUpstream = "https://tiles.example.net/{z}/{x}/{y}.png?key=tile-secret"
 	cfg.GeoIPEndpoints = []string{"https://api.ipapi.is/?q={ip}&key=geo-secret"}
-	cfg.SpeechModelsFetch = true
-	cfg.SpeechModelsBaseURL = "https://mirror.example.net/tinyasr?token=mirror-secret"
 	probes := buildServiceProbes(cfg, t.TempDir())
 	// Only the static text can carry configuration into the response (check
 	// notes are fixed strings), so that is what must not leak.
@@ -367,116 +364,13 @@ func TestServiceMonitorNilAndEmpty(t *testing.T) {
 	}
 }
 
-func TestSpeechModelsRow(t *testing.T) {
-	records := []speechmodels.Record{
-		{FileName: "a.tzf.gz", DocumentID: 1, Size: 600_000_000},
-		{FileName: "b.tzf.gz", DocumentID: 2, Size: 800_000_000},
-	}
-	cfg := baseServicesConfig()
-	cfg.SpeechModelsFetch = true
-	probes := speechModelProbesFor(cfg, records)
-	if got := strings.Join(probeIDs(probes), ","); got != "speech-models,speech-models-source" {
-		t.Fatalf("rows = %q", got)
-	}
-	if src := probes[1]; !src.Remote || src.Detail != "Where the server downloads the on-device speech models · GitHub (dkaraush/tinyasr)" {
-		t.Fatalf("source row = %+v", src)
-	}
-	stored := map[int64]int64{1: 600_000_000}
-	deps := probeDeps{SpeechModels: func(_ context.Context, ids []int64) (map[int64]int64, error) {
-		if len(ids) != 2 {
-			t.Fatalf("ids = %v", ids)
-		}
-		return stored, nil
-	}}
-	r := probes[0].check(context.Background(), deps)
-	if r.Up || !r.NotReady || r.Note != "1 missing" ||
-		r.Detail != "Served to the apps for offline voice transcription · 1/2 ready · 600 MB of 1.40 GB · from GitHub (dkaraush/tinyasr)" {
-		t.Fatalf("partial = %+v", r)
-	}
-	stored[2] = 800_000_000
-	if r := probes[0].check(context.Background(), deps); !r.Up || !strings.Contains(r.Detail, "2/2 ready · 1.40 GB of 1.40 GB") {
-		t.Fatalf("complete = %+v", r)
-	}
-	stored[2] = 5 // a different size is not the pinned file
-	if r := probes[0].check(context.Background(), deps); r.Up {
-		t.Fatalf("wrong-size blob counted as ready: %+v", r)
-	}
-
-	// No download, no directory, nothing stored: the server serves no
-	// models, so there is no row; once something is stored there is.
-	cfg.SpeechModelsFetch = false
-	probes = speechModelProbesFor(cfg, records)
-	if len(probes) != 1 {
-		t.Fatalf("source row shown with downloading off: %v", probeIDs(probes))
-	}
-	empty := probeDeps{SpeechModels: func(context.Context, []int64) (map[int64]int64, error) { return nil, nil }}
-	if r := probes[0].check(context.Background(), empty); !r.Hidden {
-		t.Fatalf("no models and no source: %+v", r)
-	}
-	if r := probes[0].check(context.Background(), deps); r.Hidden || r.Note != "1 missing, downloading is off" {
-		t.Fatalf("stored models with downloading off: %+v", r)
-	}
-
-	cfg.SpeechModelsFetch = true
-	cfg.SpeechModelsBaseURL = "https://mirror.example.net/models"
-	if p := speechModelProbesFor(cfg, records)[1]; p.Detail != "Where the server downloads the on-device speech models · mirror https://mirror.example.net" {
-		t.Fatalf("mirror row = %+v", p)
-	}
-}
-
-func TestNOWPaymentsRow(t *testing.T) {
-	var sawKey atomic.Bool
-	var status atomic.Value
-	status.Store(`{"message":"OK"}`)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("x-api-key") != "" {
-			sawKey.Store(true)
-		}
-		if r.Method != http.MethodGet || r.URL.Path != "/v1/status" {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(status.Load().(string)))
-	}))
-	defer srv.Close()
-
-	if r := nowPaymentsStatus(context.Background(), probeDeps{}, false, srv.URL, "unused"); !r.Up {
-		t.Fatalf("status OK: %+v", r)
-	}
-	status.Store(`{"message":"maintenance"}`)
-	if r := nowPaymentsStatus(context.Background(), probeDeps{}, true, "unused", srv.URL); r.Up || r.Note != "status is not OK" || !strings.Contains(r.Detail, "NOWPayments sandbox") {
-		t.Fatalf("status not OK: %+v", r)
-	}
-	if sawKey.Load() {
-		t.Fatal("the status check sent an API key")
-	}
-
-	// Hidden unless NOWPayments is the chosen provider and has a key.
-	for _, st := range []cryptoProviderState{{}, {Provider: "nowpayments"}, {Provider: "other", KeySet: true}} {
-		deps := probeDeps{CryptoProvider: func(context.Context) (cryptoProviderState, error) { return st, nil }}
-		if r := checkNOWPayments(context.Background(), deps); !r.Hidden {
-			t.Fatalf("provider %+v: row shown: %+v", st, r)
-		}
-	}
-	failing := probeDeps{CryptoProvider: func(context.Context) (cryptoProviderState, error) {
-		return cryptoProviderState{}, errors.New("no table")
-	}}
-	if r := checkNOWPayments(context.Background(), failing); !r.Hidden {
-		t.Fatalf("unreadable settings: row shown: %+v", r)
-	}
-}
-
 func TestOutboundProbes(t *testing.T) {
 	cfg := baseServicesConfig()
 	cfg.MapTilesEnabled = true
-	cfg.VenueSearchEnabled = true
-	cfg.VenueSearchPhotonURL = "https://photon.komoot.io"
 	cfg.UpdateCheckEnabled = true
 	probes := outboundProbes(cfg)
 	want := map[string]string{
 		"map-tiles":     "Map tiles for location messages · OpenStreetMap · tile.openstreetmap.org",
-		"places":        "Nearby places and place search · Photon / Overpass · photon.komoot.io",
 		"release-check": "Looks for new server releases · GitHub · api.github.com",
 	}
 	if len(probes) != len(want) {

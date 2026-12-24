@@ -22,8 +22,13 @@ type StarGiftLifecycleStore struct {
 	db               sqlcgen.DBTX
 	messages         *MessageStore
 	tonStartingGrant int64
+	localWallet      bool
 	market           domain.StarGiftMarketPolicy
 	craftDraw        func(int) (int, error)
+}
+
+func WithLocalGiftWallet(enabled bool) StarGiftLifecycleOption {
+	return func(s *StarGiftLifecycleStore) { s.localWallet = enabled }
 }
 
 type StarGiftLifecycleOption func(*StarGiftLifecycleStore)
@@ -1328,6 +1333,10 @@ func (s *StarGiftLifecycleStore) debitLifecycleAmount(ctx context.Context, tx pg
 		return balance, err
 	}
 	if amount.Currency == domain.StarGiftCurrencyTON {
+		if s.localWallet {
+			balance, e := walletGiftDelta(ctx, tx, userID, -amount.Amount, reason, peer, date, title)
+			return domain.StarsBalance{UserID: userID, Balance: balance}, e
+		}
 		if _, err := s.ensureTonGrantTx(ctx, tx, userID, date); err != nil {
 			return domain.StarsBalance{}, err
 		}
@@ -1366,6 +1375,10 @@ func (s *StarGiftLifecycleStore) debitLifecycleAmount(ctx context.Context, tx pg
 func (s *StarGiftLifecycleStore) creditLifecycleAmount(ctx context.Context, tx pgx.Tx, userID int64, amount domain.StarGiftAmount,
 	reason domain.StarsTransactionReason, peer domain.Peer, date int, title string) error {
 	if amount.Currency == domain.StarGiftCurrencyTON {
+		if s.localWallet {
+			_, e := walletGiftDelta(ctx, tx, userID, amount.Amount, reason, peer, date, title)
+			return e
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO ton_balances(user_id,balance_nanoton,granted) VALUES($1,$2,false)
 		 ON CONFLICT(user_id) DO UPDATE SET balance_nanoton=ton_balances.balance_nanoton+EXCLUDED.balance_nanoton,updated_at=now()`, userID, amount.Amount); err != nil {
 			return err
@@ -1406,7 +1419,11 @@ func (s *StarGiftLifecycleStore) creditPeerLifecycleAmount(ctx context.Context, 
 		}
 		var balance int64
 		if amount.Currency == domain.StarGiftCurrencyTON {
-			if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=$1),0)`, owner.ID).Scan(&balance); err != nil {
+			query := `SELECT COALESCE((SELECT balance_nanoton FROM ton_balances WHERE user_id=$1),0)`
+			if s.localWallet {
+				query = "SELECT COALESCE((SELECT balance FROM test_wallets WHERE user_id=$1),0)"
+			}
+			if err := tx.QueryRow(ctx, query, owner.ID).Scan(&balance); err != nil {
 				return 0, 0, err
 			}
 		} else if err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT balance FROM stars_balances WHERE user_id=$1),0)`, owner.ID).Scan(&balance); err != nil {
@@ -1752,6 +1769,10 @@ func (s *StarGiftLifecycleStore) TonBalance(ctx context.Context, userID int64) (
 		return 0, domain.ErrStarGiftOwnerInvalid
 	}
 	var balance int64
+	if s.localWallet {
+		err := s.db.QueryRow(ctx, "SELECT coalesce((SELECT balance FROM test_wallets WHERE user_id=$1),0)", userID).Scan(&balance)
+		return balance, err
+	}
 	err := withTx(ctx, s.db, "ensure internal ton grant", func(tx pgx.Tx) error {
 		var err error
 		balance, err = s.ensureTonGrantTx(ctx, tx, userID, int(time.Now().Unix()))
@@ -1968,3 +1989,28 @@ func sortedUniqueInt64(values []int64) []int64 {
 }
 
 var _ store.StarGiftLifecycleStore = (*StarGiftLifecycleStore)(nil)
+
+// walletGiftDelta shares the gift ownership transaction with the local GRAM ledger.
+func walletGiftDelta(ctx context.Context, tx pgx.Tx, id, delta int64, reason domain.StarsTransactionReason, peer domain.Peer, date int, title string) (int64, error) {
+	if delta > 0 {
+		if _, e := tx.Exec(ctx, "INSERT INTO test_wallets(user_id) VALUES($1) ON CONFLICT DO NOTHING", id); e != nil {
+			return 0, e
+		}
+	}
+	var balance int64
+	err := tx.QueryRow(ctx, `UPDATE test_wallets SET balance=balance+$2 WHERE user_id=$1 AND ($2::bigint>0 OR (activated AND balance>=-$2 AND NOT EXISTS(SELECT 1 FROM account_restrictions WHERE user_id=$1 AND frozen))) RETURNING balance`, id, delta).Scan(&balance)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, domain.ErrStarsInsufficient
+	}
+	if err != nil {
+		return 0, err
+	}
+	if _, err = tx.Exec(ctx, "INSERT INTO ton_transactions(user_id,amount_nanoton,reason,peer_type,peer_id,date) VALUES($1,$2,$3,$4,$5,$6)", id, delta, string(reason), nullableStarGiftPeerType(peer), nullableStarGiftPeerID(peer), date); err != nil {
+		return 0, err
+	}
+	if title == "" {
+		title = "Collectible gift"
+	}
+	_, err = tx.Exec(ctx, "INSERT INTO wallet_deals(user_id,amount,source,reason) VALUES($1,$2,'gift',$3)", id, delta, title)
+	return balance, err
+}

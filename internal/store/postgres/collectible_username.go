@@ -337,6 +337,9 @@ func (s *CollectibleUsernameStore) TransferCollectibleUsername(ctx context.Conte
 		if err != nil {
 			return err
 		}
+		if req.From != (domain.Peer{}) && (!current.Owned() || current.Owner != req.From) {
+			return domain.ErrCollectibleUsernameNotOwned
+		}
 		if current.Status == domain.CollectibleUsernameStatusBurned {
 			return domain.ErrCollectibleUsernameBurned
 		}

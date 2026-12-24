@@ -106,6 +106,17 @@ func validateStoryInteractionOffset(offset string, reactionsOnly, forwardsFirst 
 	return nil
 }
 
+type LiveStoryCreateResult struct {
+	StoryCreateResult
+	Call GroupCall
+}
+
+type LiveStoryActiveError struct{ StoryID int }
+
+func (e LiveStoryActiveError) Error() string {
+	return fmt.Sprintf("live story %d already active", e.StoryID)
+}
+
 // Story is a protocol-neutral Telegram story snapshot owned by one peer.
 type Story struct {
 	Owner            Peer

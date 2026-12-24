@@ -22,6 +22,7 @@ import (
 	appusers "telesrv/internal/app/users"
 	"telesrv/internal/domain"
 	"telesrv/internal/store/postgres"
+	"telesrv/internal/testwallet"
 )
 
 // The @PremiumBot username shop end to end on PostgreSQL: the bot posts a
@@ -48,7 +49,9 @@ func TestPremiumBotUsernamePurchaseChainPostgres(t *testing.T) {
 	collectibles := postgres.NewCollectibleUsernameStore(pool)
 	usernames := appusernames.NewService(
 		appusernames.WithRegistryStore(collectibles), appusernames.WithCollectibleStore(collectibles))
+	localWallet := testwallet.NewFundingStore(pool, 25, nil)
 	bots := appbots.NewService(users, postgres.NewBotStore(pool), msgStore,
+		appbots.WithTestWallet(localWallet),
 		appbots.WithReservedUsernames([]string{"admin"}),
 		appbots.WithCollectibleUsernameSales(true, domain.MustParseCollectibleUsernamePrices(domain.DefaultCollectibleUsernamePrices)))
 	bots.SetCollectibleUsernames(usernames)
@@ -99,9 +102,13 @@ func TestPremiumBotUsernamePurchaseChainPostgres(t *testing.T) {
 	// sellTo taps "Buy" for name as userID and returns the invoice as the
 	// buyer addresses it.
 	sellTo := func(userID int64, name string) *tg.InputInvoiceMessage {
+		cb := "pm:v1:un:buy:" + name
+		if name == "" {
+			cb = "pm:v1:number"
+		}
 		answer, handled, err := bots.OnCallbackQuery(ctx, domain.BotCallbackQuery{
 			ID: 1, BotUserID: domain.PremiumBotUserID, UserID: userID,
-			Peer: domain.Peer{Type: domain.PeerTypeUser, ID: userID}, Data: []byte("pm:v1:un:buy:" + name),
+			Peer: domain.Peer{Type: domain.PeerTypeUser, ID: userID}, Data: []byte(cb),
 		})
 		if err != nil || !handled || !strings.Contains(answer.Message, "Invoice sent") {
 			t.Fatalf("buy tap: %+v handled=%v err=%v", answer, handled, err)
@@ -200,8 +207,144 @@ func TestPremiumBotUsernamePurchaseChainPostgres(t *testing.T) {
 		t.Fatalf("declined payment charged: %d", got)
 	}
 
+	inv3 := sellTo(buyer, "")
+	form3raw, e := dispatch(buyer, &tg.PaymentsGetPaymentFormRequest{Invoice: inv3})
+	if e != nil {
+		t.Fatal(e)
+	}
+	form3 := form3raw.(*tg.PaymentsPaymentFormStars)
+	if form3.Invoice.Prices[0].Amount != 500 {
+		t.Fatal("wrong number price")
+	}
+	for i := 0; i < 2; i++ {
+		_, e = dispatch(buyer, &tg.PaymentsSendStarsFormRequest{FormID: form3.FormID, Invoice: inv3})
+		if i == 0 && e != nil {
+			t.Fatal(e)
+		}
+	}
+	if balance(buyer) != startBalance-600 {
+		t.Fatal("incorrect number debit")
+	}
+	alias, e := users.DisplayNumber(ctx, buyer)
+	if e != nil || len(alias) != 11 {
+		t.Fatal(alias, e)
+	}
+	if u, found, e := users.LoginAlias(ctx, alias); e != nil || !found || u.ID != buyer {
+		t.Fatal("login alias", e)
+	}
+	if u, e := appusers.NewService(users).Self(ctx, buyer); e != nil || u.Phone != alias {
+		t.Fatal("display number", e)
+	}
 	// Premium plan invoices of the same bot still reach the Premium checkout
 	// (a bot invoice lookup miss for @PremiumBot falls through).
+	payNewest := func(bot int64) {
+		t.Helper()
+		var hash int64
+		if e := pool.QueryRow(ctx, "SELECT access_hash FROM users WHERE id=$1", bot).Scan(&hash); e != nil {
+			t.Fatal(e)
+		}
+		ids := []int{}
+		for i := 1; i < 80; i++ {
+			ids = append(ids, i)
+		}
+		list, e := msgStore.GetByIDs(ctx, buyer, ids)
+		if e != nil {
+			t.Fatal(e)
+		}
+		newest := 0
+		for _, m := range list.Messages {
+			if m.From.ID == bot && m.Media != nil && m.Media.ProductInvoice != nil && m.ID > newest {
+				newest = m.ID
+			}
+		}
+		if newest == 0 {
+			t.Fatal("missing invoice")
+		}
+		invoice := &tg.InputInvoiceMessage{Peer: &tg.InputPeerUser{UserID: bot, AccessHash: hash}, MsgID: newest}
+		raw, e := dispatch(buyer, &tg.PaymentsGetPaymentFormRequest{Invoice: invoice})
+		if e != nil {
+			t.Fatal(e)
+		}
+		for range 2 {
+			_, e = dispatch(buyer, &tg.PaymentsSendStarsFormRequest{FormID: raw.(*tg.PaymentsPaymentFormStars).FormID, Invoice: invoice})
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	w, _, e := localWallet.Activate(ctx, buyer)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = bots.WalletInvoice(ctx, buyer, 25, "01234567-1234-1234-1234-123456789abc"); e != nil {
+		t.Fatal(e)
+	}
+	if balance(buyer) != startBalance-600 {
+		t.Fatal("charged before confirmation")
+	}
+	payNewest(domain.FragmentWalletBotUserID)
+	history, e := msgStore.ListByUser(ctx, buyer, domain.MessageFilter{HasPeer: true, Peer: domain.Peer{Type: domain.PeerTypeUser, ID: domain.FragmentWalletBotUserID}, Limit: 20})
+	if e != nil {
+		t.Fatal(e)
+	}
+	receipts, payments := 0, 0
+	for _, m := range history.Messages {
+		if m.Media != nil && m.Media.ServiceAction != nil && m.Media.ServiceAction.Kind == domain.MessageServiceActionPayment {
+			sent, ok := tgMessageServiceAction(m).(*tg.MessageActionPaymentSent)
+			if !ok || sent.Currency != "XTR" || sent.TotalAmount != 25 {
+				t.Fatal("wrong payment action for buyer")
+			}
+			payments++
+		}
+		if m.Media != nil && m.Media.ServiceAction != nil && m.Media.ServiceAction.Kind == domain.MessageServiceActionGram && m.Media.ServiceAction.GramAmount == domain.WalletPackAmount {
+			receipts++
+		}
+	}
+	if payments != 1 {
+		t.Fatal("payment count", payments)
+	}
+	if receipts != 1 {
+		t.Fatal("GRAM receipts", receipts)
+	}
+	after, e := localWallet.Balance(ctx, buyer)
+	if e != nil || after.Balance-w.Balance != domain.WalletPackAmount || balance(buyer) != startBalance-625 {
+		t.Fatal("wallet settlement", e, after.Balance-w.Balance, balance(buyer))
+	}
+	quote, price, e := localWallet.QuoteGramStars(ctx, buyer)
+	if e != nil || price != 25 {
+		t.Fatal("quote", e)
+	}
+	if _, e = localWallet.ExchangeGramStars(ctx, buyer+1, quote); e == nil {
+		t.Fatal("different buyer")
+	}
+	if _, e = localWallet.ExchangeGramStars(ctx, buyer, quote); e != nil {
+		t.Fatal("exchange", e)
+	}
+	if _, e = localWallet.ExchangeGramStars(ctx, buyer, quote); e == nil {
+		t.Fatal("quote replay")
+	}
+	restored, e := localWallet.Get(ctx, buyer)
+	if e != nil || restored.Balance != w.Balance || balance(buyer) != startBalance-600 || len(restored.Activity) == 0 {
+		t.Fatal("exchange balances", e, restored.Balance, balance(buyer))
+	}
+	if _, e = localWallet.History(ctx, buyer, true, true, "", nil, 10); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = localWallet.LedgerEntries(ctx, 0); e != nil {
+		t.Fatal(e)
+	}
+	bot, _, e := postgres.NewBotStore(pool).CreateBotAccount(ctx, domain.User{FirstName: "Demo", Username: "namedemobot", AccessHash: 9195}, domain.BotProfile{OwnerUserID: buyer, TokenSecret: strings.Repeat("p", 35)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if out := bots.BuyBotName(ctx, buyer, bot.ID, "secondnamebot"); !strings.Contains(out, "confirm") {
+		t.Fatal(out)
+	}
+	payNewest(domain.PremiumBotUserID)
+	names := bots.BotNames(ctx, buyer, bot.ID)
+	if len(names) != 2 || bots.OrderBotNames(ctx, buyer+1, bot.ID, names) || !bots.OrderBotNames(ctx, buyer, bot.ID, []string{"secondnamebot", "namedemobot"}) || bots.BotNames(ctx, buyer, bot.ID)[0] != "secondnamebot" {
+		t.Fatal("name order", names)
+	}
 	if _, err := botInvoiceLookupMissForPremium(r, ctx, buyer, botAccessHash); err != nil {
 		t.Fatal(err)
 	}

@@ -25,10 +25,6 @@ export type AccountRow = {
   LastActiveAt: string;
   DeviceCount: number;
   LoginEmail: string;
-  // users.signup_email: set for an account that signed up with an email. Its
-  // Phone is then a stand-in number, so the panel shows this instead (see
-  // displayContact in lib/format.ts). Empty for phone accounts.
-  SignupEmail?: string;
 };
 
 export type RestrictionRow = {
@@ -119,7 +115,6 @@ export type AccountRatingRow = {
 export type StarsAccountRow = {
   UserID: string;
   Phone: string;
-  SignupEmail?: string;
   Username: string;
   FirstName: string;
   LastName: string;
@@ -174,33 +169,6 @@ export type CryptoInvoiceRow = {
   CreatedAt: string;
   ExpiresAt: string;
   CreditedAt: string | null;
-  // Hosted provider invoices (NOWPayments); "" for the server wallet.
-  Provider: string;
-  ProviderInvoiceID: string;
-  ProviderURL: string;
-  ProviderSandbox: boolean;
-  ProviderPaymentID: string;
-  ProviderStatus: string;
-  PayCurrency: string;
-  ActuallyPaid: string;
-  OutcomeAmount: string;
-  OutcomeCurrency: string;
-  // Provider payments beyond the one the invoice was settled by (paid
-  // twice); Resolution "" = needs the operator.
-  Extra: CryptoExtraPayment[] | null;
-};
-
-export type CryptoExtraPayment = {
-  PaymentID: string;
-  Status: string;
-  PayCurrency: string;
-  PayAmount: string;
-  ActuallyPaid: string;
-  Resolution: string;
-  ResolvedBy: string;
-  StarsCredited: string;
-  Note: string;
-  CreatedAt: string;
 };
 
 export type CryptoPayTotals = {
@@ -311,6 +279,7 @@ export type AuditLogListResponse = {
 };
 
 export type AccountDetail = {
+  FactChecker: boolean;
   Account: AccountRow;
   About: string;
   LastSeenAt: number;
@@ -364,7 +333,6 @@ export type ChannelDetail = {
   Channel: ChannelRow;
   ChannelJSON: string;
   AuditLogs: AuditLogRow[];
-  FeedExcluded: boolean;
 };
 
 export type BotRow = {
@@ -397,6 +365,7 @@ export type BotAPIRequestStatsResponse = {
 };
 
 export type BotDetail = {
+  AdditionalUsernames: Array<{ Username: string; Active: boolean }>;
   Bot: BotRow;
   About: string;
   Description: string;
@@ -842,9 +811,6 @@ export type AdminSession = {
   // 404, so this is a UI convenience on top of a real enforcement, not the
   // enforcement itself.
   hide_third_party_verification?: boolean;
-  // "email" when accounts on this server sign up and sign in with an email
-  // (TELESRV_EMAIL_SIGNUP_ENABLE), "phone" otherwise. Missing reads as phone.
-  account_identity?: AccountIdentity;
   // False until the first-run setup wizard has been finished -- see
   // identity.Store.SetupPending. Missing/undefined is treated as true (an
   // admin binary older than this field never gates on it), so only an
@@ -904,6 +870,24 @@ export type GroupMessageDetail = {
   MessageJSON: string;
   ChannelJSON: string;
   UpdateEvents: ChannelUpdateEventRow[];
+};
+
+export type WalletLedgerDay = {
+  day: string;
+  transfers: number;
+  transferred: string;
+  credits: number;
+  credited: string;
+};
+
+export type WalletLedgerEntry = {
+  id: string;
+  date: string;
+  from: string;
+  to: string;
+  amount: string;
+  actor: string | null;
+  reason: string | null;
 };
 
 export type CommandResult = {
@@ -1264,7 +1248,6 @@ export type AccountStatsResponse = {
 export type SharedDeviceAccount = {
   UserID: number;
   Phone: string;
-  SignupEmail?: string;
   Username: string;
   FirstName: string;
   LastName: string;
@@ -1564,21 +1547,9 @@ export type EnvField = {
   default_value: string;
   description: string;
   enabled_by_default: boolean;
+  configured?: boolean;
   sensitive: boolean;
   value: string;
-};
-
-export type AccountIdentity = "email" | "phone";
-
-// GET /api/server/sign-in (cmd/telesrv-admin/signin.go).
-export type SignInOverview = {
-  identity: AccountIdentity;
-  accounts?: {
-    accounts: number;
-    email_signup: number;
-    phone_with_email: number;
-    phone_only: number;
-  };
 };
 
 export type EnvGroup = {
@@ -1691,120 +1662,149 @@ export type PublicBranding = {
   has_icon: boolean;
 };
 
-// --- Payments (internal/app/cryptopay) --------------------------------------
+// --- Crypto payments: admin wallet (internal/app/cryptopay) ---------------
 
-// A payment provider card (cryptopay ProviderSummary). Never holds a
-// credential, not even a masked one.
-export type PaymentProviderState = "enabled" | "disabled" | "not_configured" | "problem";
+export type CryptoSettingValue = { value: string; source: "panel" | "env" | "default" | "wallet"; env_value: string };
 
-export type PaymentProvider = {
-  id: string;
+export type CryptoAssetView = { symbol: string; contract?: string; decimals: number };
+
+export type CryptoChainView = {
+  key: string;
   name: string;
-  kind: "crypto" | "card" | "other" | string;
-  kind_label: string;
-  summary: string;
-  website?: string;
-  dashboard?: string;
-  setup: string[];
-  fees?: string;
-  method_title: string;
-  method_hint?: string;
-  supports_connection_test: boolean;
-  supports_test_mode: boolean;
-  enabled: boolean;
-  configured: boolean;
-  ready: boolean;
-  test_mode: boolean;
-  state: PaymentProviderState;
-  state_text: string;
-  problems: string[];
-  open_invoices: number;
-  needs_attention: number;
-  updated_by?: string;
-  updated_at?: string;
-  settings_version: number;
-};
-
-// A way to pay the checkout offers now (an enabled, working provider).
-export type PaymentMethod = {
-  id: string;
-  title: string;
-  hint?: string;
+  network_id: number;
+  testnet: boolean;
   kind: string;
-  provider: string;
-  test_mode: boolean;
+  rpc_url: string;
+  confirmations: number;
+  explorer_url: string;
+  native: CryptoAssetView;
+  tokens: CryptoAssetView[];
 };
 
-export type PaymentsPricing = {
-  currency: string;
-  packages_setting: CryptoSettingValue;
-  settings_version: number;
-  package_rows: CryptoPackageRow[] | null;
-  minimum_usd?: string;
-  minimum_note?: string;
-  apply_error?: string;
-};
-
-export type PaymentsOverview = {
-  available: boolean;
-  methods: PaymentMethod[];
-  providers: PaymentProvider[];
-  pricing: PaymentsPricing;
-};
-
-// --- NOWPayments settings (internal/app/cryptopay provider.go) -------------
-
-// One crypto payment setting: the value in effect, whether it was saved in
-// the admin panel or is the built-in default, and that default.
-export type CryptoSettingValue = { value: string; source: "panel" | "default"; default: string };
-
-// One Stars package of the settings table. offered: on sale (not below the
-// minimum payment); added: the minimum package the server adds.
-export type CryptoPackageRow = { stars: number; usd: string; offered: boolean; added: boolean };
-
-// Crypto payments settings (NOWPayments). provider "nowpayments" = on,
-// "off" = off. The API key and IPN secret are never sent back: only whether
-// they are set and a masked hint.
-export type CryptoProviderView = {
-  provider: "nowpayments" | "off" | string;
-  enabled: boolean;
+export type CryptoPaySettingsView = {
   active: boolean;
-  sandbox: boolean;
-  api_base_url: string;
-  api_key_set: boolean;
-  api_key_hint?: string;
-  ipn_secret_set: boolean;
-  ipn_secret_hint?: string;
-  ipn_callback_url: string;
-  return_url_example: string;
-  // The buyer pays NOWPayments' fees on top of the price (is_fee_paid_by_user).
-  fee_paid_by_user: boolean;
-  // The payout currency the minimum payment is measured for.
-  payout_currency: string;
-  payout_currency_set: boolean;
-  packages: string[];
-  minimum_usd?: string;
-  minimum_note?: string;
-  package_rows: CryptoPackageRow[] | null;
-  packages_setting: CryptoSettingValue;
-  settings_version: number;
-  apply_error?: string;
-  problems: string[];
+  testnet: boolean;
+  enabled: CryptoSettingValue;
+  xpub: CryptoSettingValue;
+  chains: CryptoSettingValue;
+  rpc_url: CryptoSettingValue;
+  confirmations: CryptoSettingValue;
+  packages: CryptoSettingValue;
+  rates: CryptoSettingValue;
+  auto_sweep_to: CryptoSettingValue;
+  auto_sweep_min: CryptoSettingValue;
+  placeholder_packages: boolean;
+  placeholder_rates: boolean;
+  server_wallet: boolean;
+  watch_only_xpub?: string;
+  enable_problems: string[] | null;
+  wallet_ready: boolean;
+  wallet_error?: string;
+  key_id?: string;
+  key_path?: string;
+  xpub_depth?: number;
+  account: number;
+  address0?: string;
+  chain_list: CryptoChainView[] | null;
+  known_chains: { key: string; name: string; network_id: number; testnet: boolean; default_rpc: boolean; confirmations: number }[] | null;
+  open_invoices: { chain: string; key_id: string; current_key: boolean; count: number }[] | null;
   version: number;
   updated_by?: string;
   updated_at?: string;
-  open_invoices: number;
-  needs_attention: number;
-  credentials_sealed: boolean;
+  apply_error?: string;
 };
 
-export type CryptoProviderTestResult = {
-  base_url: string;
-  sandbox: boolean;
-  status_ok: boolean;
-  status_error?: string;
-  key_ok: boolean;
-  key_error?: string;
-  coins: number;
-  coins_sample?: string[];
+export type CryptoAssetBalance = { symbol: string; contract?: string; decimals: number; raw: string; amount: string };
+
+export type CryptoAddressView = {
+  index: number;
+  address: string;
+  key_id: string;
+  current_key: boolean;
+  invoices: number;
+  open_invoices: number;
+  last_invoice_at: string;
+  address_url?: string;
+  balances: CryptoAssetBalance[] | null;
+  error?: string;
 };
+
+export type CryptoChainWallet = {
+  chain: CryptoChainView;
+  addresses: CryptoAddressView[];
+  totals: CryptoAssetBalance[] | null;
+  sweepable: CryptoAssetBalance[] | null;
+  truncated?: boolean;
+  error?: string;
+};
+
+export type CryptoPendingView = {
+  invoice_id: number;
+  chain: string;
+  asset: string;
+  address: string;
+  tx_hash: string;
+  amount: string;
+  confirmations: number;
+  required: number;
+  invoice_status: string;
+  tx_url?: string;
+  first_seen_at: string;
+};
+
+export type CryptoWalletView = {
+  ready: boolean;
+  error?: string;
+  active: boolean;
+  testnet: boolean;
+  key_id?: string;
+  key_path?: string;
+  account: number;
+  xpub_depth?: number;
+  xpub_masked?: string;
+  chains: CryptoChainWallet[];
+  pending: CryptoPendingView[];
+  fetched_at: string;
+  server_wallet?: CryptoServerWalletInfo;
+  sweeps: CryptoSweepView[] | null;
+  auto_sweep_to?: string;
+  auto_sweep_min?: string;
+};
+
+export type CryptoServerWalletInfo = {
+  exists: boolean;
+  key_id?: string;
+  account: number;
+  created_by?: string;
+  created_at?: string;
+  key_ready: boolean;
+  key_problem?: string;
+  env_file?: string;
+};
+
+export type CryptoSweepView = {
+  id: number;
+  kind: "manual" | "auto" | string;
+  actor: string;
+  chain: string;
+  destination: string;
+  amounts: string;
+  fee: string;
+  tx_hashes: string[] | null;
+  sent: number;
+  failed: number;
+  created_at: string;
+};
+export type AccountIdentity = "email" | "phone";
+
+// GET /api/server/sign-in (cmd/telesrv-admin/signin.go).
+export type SignInOverview = {
+  identity: AccountIdentity;
+  accounts?: {
+    accounts: number;
+    email_signup: number;
+    phone_with_email: number;
+    phone_only: number;
+  };
+};
+

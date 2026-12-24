@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/owpengram/owpengram-td/tg"
 	"github.com/owpengram/owpengram-td/tgerr"
+	"go.uber.org/zap"
 	"telesrv/internal/domain"
 )
 
@@ -367,6 +368,7 @@ func (r *Router) onMessagesGetMessageReadParticipants(ctx context.Context, req *
 		}
 		out = append(out, tg.ReadParticipantDate{UserID: p.UserID, Date: p.Date})
 	}
+	r.log.Info("Group read participants", zap.String("client", string(ClientTypeFrom(ctx))), zap.Int("rows", len(out)))
 	return out, nil
 }
 
@@ -529,7 +531,7 @@ func (r *Router) validateInputPeerChannelAccess(ctx context.Context, userID int6
 	// 这类高频入口为一次纯 access check 触发完整 GetChannel 投影。
 	view, err := r.deps.Channels.ResolveChannel(ctx, userID, channelID)
 	if err != nil {
-		return r.channelLookupErr(ctx, userID, ref, err)
+		return channelInvalidErr(err)
 	}
 	if !inputChannelAccessHashMatches(ref, view.Channel) {
 		return channelInvalidErr(domain.ErrChannelPrivate)

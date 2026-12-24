@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
 	"time"
 
 	"go.uber.org/zap"
@@ -162,12 +163,15 @@ type usernameOffer struct {
 // either free, sitting unowned in the vault, or the buyer's own editable
 // username.
 func (s *Service) checkCollectibleUsername(ctx context.Context, buyerID int64, raw string) (usernameOffer, error) {
+	return s.checkNameFor(ctx, buyerID, raw, false)
+}
+func (s *Service) checkNameFor(ctx context.Context, buyerID int64, raw string, bot bool) (usernameOffer, error) {
 	name := domain.NormalizeUsername(raw)
 	offer := usernameOffer{name: name}
 	if !domain.ValidCollectibleUsername(name) {
 		return offer, nil
 	}
-	if s.usernameNeverForSale(name) {
+	if s.reserved.Contains(name) || (!bot && domain.BotOnlyUsername(name)) {
 		offer.verdict = usernameUnavailable
 		return offer, nil
 	}
@@ -371,12 +375,6 @@ func (s *Service) premiumUsernameOfferPage(ctx context.Context, userID int64, of
 	if acc.hasBalance {
 		t.plain("\nYour balance: " + premiumStars(acc.balance))
 	}
-	if acc.hasPaid {
-		t.plain("\nBought Stars available: " + premiumStars(acc.paid))
-		if acc.paid < offer.price {
-			t.plain("\n\n" + paidOnlyNote + " Top up to buy this name.")
-		}
-	}
 	if offer.source == usernameSourceOwn {
 		t.plain("\n\nThis is your current username. Buying it makes it a collectible; it stays yours.")
 	}
@@ -524,6 +522,9 @@ func parseUsernameInvoicePayload(payload string) (string, bool) {
 // sendUsernameInvoice posts the XTR invoice for offer and records the price
 // in bot_invoices in the same transaction (CreateBotInvoiceMessage).
 func (s *Service) sendUsernameInvoice(ctx context.Context, userID int64, offer usernameOffer) error {
+	return s.sendNameInvoice(ctx, userID, offer, 0)
+}
+func (s *Service) sendNameInvoice(ctx context.Context, userID int64, offer usernameOffer, id int64) error {
 	payments := s.invoicePayments()
 	if payments == nil {
 		return domain.ErrBotInvoiceInvalid
@@ -537,9 +538,18 @@ func (s *Service) sendUsernameInvoice(ctx context.Context, userID int64, offer u
 	if offer.source == usernameSourceOwn {
 		description = "Turn your username @" + offer.name + " into a collectible. It stays yours."
 	}
+	payload := usernameInvoicePayload(offer.name)
+	if id > 0 {
+		u, ok, e := s.users.ByID(ctx, id)
+		if !ok || e != nil {
+			return domain.ErrBotInvoiceInvalid
+		}
+		description = fmt.Sprintf("Add @%s to your bot @%s (%d).", offer.name, u.Username, id)
+		payload = fmt.Sprintf("botname_%d_%s", id, offer.name)
+	}
 	invoice := domain.BotInvoice{
 		BotUserID: domain.PremiumBotUserID, ChatID: userID, Title: title, Description: description,
-		Amount: offer.price, Currency: domain.PremiumCurrencyStars, Payload: usernameInvoicePayload(offer.name), Date: now,
+		Amount: offer.price, Currency: domain.PremiumCurrencyStars, Payload: payload, Date: now,
 	}
 	media := &domain.MessageMedia{Kind: domain.MessageMediaKindInvoice, ProductInvoice: &domain.Invoice{
 		Title: title, Description: description, AmountStars: offer.price, StartParam: invoice.Payload,
@@ -567,8 +577,32 @@ func (s *Service) sendUsernameInvoice(ctx context.Context, userID int64, offer u
 // something (rpc.serviceBotPreCheckout). Only @PremiumBot's username invoices
 // qualify; anything else is not handled here.
 func (s *Service) OnPreCheckoutQuery(ctx context.Context, query domain.BotPreCheckoutQuery) (domain.BotPreCheckoutAnswer, bool, error) {
+	if s != nil && query.BotUserID == domain.FragmentWalletBotUserID {
+		valid := s.fragmentWallet != nil && query.Payload == domain.WalletPack && query.Currency == domain.PremiumCurrencyStars && query.TotalAmount > 0 && query.TotalAmount == s.fragmentWallet.Funding().StarsPrice
+		if !valid {
+			return domain.BotPreCheckoutAnswer{Error: "Reopen Wallet to request the current price."}, true, nil
+		}
+		return domain.BotPreCheckoutAnswer{OK: true}, true, nil
+	}
+	if s != nil && s.isHosted(query.BotUserID) {
+		p, ok := s.program(ctx, query.BotUserID)
+		valid := ok && p.Monetization != nil && query.Payload == "hosted_stars_v1" && query.Currency == domain.PremiumCurrencyStars && query.TotalAmount > 0 && p.Monetization.Stars == query.TotalAmount
+		return domain.BotPreCheckoutAnswer{OK: valid}, true, nil
+	}
 	if s == nil || query.BotUserID != domain.PremiumBotUserID {
 		return domain.BotPreCheckoutAnswer{}, false, nil
+	}
+	if query.Payload == numberPayload {
+		return domain.BotPreCheckoutAnswer{OK: s.fragmentWallet != nil && query.TotalAmount == numberPrice && query.Currency == domain.PremiumCurrencyStars}, true, nil
+	}
+	if id, name, ok := botNameTarget(query.Payload); ok {
+		if s.usernameSalesOpen() && s.canNameBot(ctx, query.UserID, id) && query.Currency == domain.PremiumCurrencyStars {
+			offer, err := s.checkNameFor(ctx, id, name, true)
+			if err == nil && offer.verdict == usernameAvailable && offer.source != usernameSourceOwn && offer.price == query.TotalAmount {
+				return domain.BotPreCheckoutAnswer{OK: true}, true, nil
+			}
+		}
+		return domain.BotPreCheckoutAnswer{Error: usernameInvoiceGone}, true, nil
 	}
 	name, ok := parseUsernameInvoicePayload(query.Payload)
 	if !ok || query.Currency != domain.PremiumCurrencyStars || query.TotalAmount <= 0 {
@@ -583,10 +617,6 @@ func (s *Service) OnPreCheckoutQuery(ctx context.Context, query domain.BotPreChe
 	}
 	switch offer.verdict {
 	case usernameAvailable:
-		if paid, ok := s.paidStarsAvailable(ctx, query.UserID); ok && paid < query.TotalAmount {
-			return domain.BotPreCheckoutAnswer{Error: fmt.Sprintf(
-				"Usernames are paid only with Stars you bought. You have %d bought Stars; top up in @PremiumBot.", paid)}, true, nil
-		}
 		return domain.BotPreCheckoutAnswer{OK: true}, true, nil
 	case usernameAlreadyYours:
 		return domain.BotPreCheckoutAnswer{Error: "@" + offer.name + " is already yours."}, true, nil
@@ -599,10 +629,28 @@ func (s *Service) OnPreCheckoutQuery(ctx context.Context, query domain.BotPreChe
 // charge committed (rpc.serviceBotInvoiceFulfiller). invoice carries the
 // payer and the charge id. Reports whether the invoice was this service's.
 func (s *Service) OnBotInvoicePaid(ctx context.Context, invoice domain.BotInvoice) bool {
+	if s != nil && invoice.BotUserID == domain.FragmentWalletBotUserID && invoice.Payload == domain.WalletPack && invoice.Paid && !invoice.Refunded && invoice.PayerID > 0 && invoice.ChargeID != "" {
+		s.gramReceipt(ctx, invoice.PayerID, "credit:"+invoice.ChargeID, invoice.PaidAt)
+		return true
+	}
 	if s == nil || invoice.BotUserID != domain.PremiumBotUserID {
 		return false
 	}
 	if invoice.PayerID <= 0 || invoice.ChargeID == "" || invoice.Refunded {
+		return true
+	}
+	if invoice.Payload == numberPayload {
+		if s.fragmentWallet == nil || invoice.Amount != numberPrice || invoice.Currency != domain.PremiumCurrencyStars || !invoice.Paid {
+			return true
+		}
+		n, err := s.fragmentWallet.PurchasedNumber(ctx, invoice.PayerID, invoice.ChargeID)
+		if err == nil && invoice.ID > 0 {
+			_, _ = s.messages.SendPrivateText(ctx, domain.SendPrivateTextRequest{SenderUserID: domain.PremiumBotUserID, RecipientUserID: invoice.PayerID, RandomID: -invoice.ID, Date: invoice.PaidAt, Message: "Your number +888" + n + " is active. Find it in Wallet. Sign in with a code sent to your account. Your original login still works.", RecipientBlocked: s.serviceBotRecipientBlocked(ctx, domain.PremiumBotUserID, invoice.PayerID)})
+		}
+		return true
+	}
+	if _, name, ok := botNameTarget(invoice.Payload); ok && invoice.Paid && invoice.Currency == domain.PremiumCurrencyStars {
+		s.fulfilUsernamePurchase(ctx, invoice, name)
 		return true
 	}
 	name, ok := parseUsernameInvoicePayload(invoice.Payload)
@@ -625,6 +673,10 @@ func (s *Service) fulfilUsernamePurchase(ctx context.Context, invoice domain.Bot
 	defer mu.Unlock()
 
 	buyer := domain.Peer{Type: domain.PeerTypeUser, ID: invoice.PayerID}
+	target, _, bot := botNameTarget(invoice.Payload)
+	if bot {
+		buyer.ID = target
+	}
 	key := usernameCommandKey + invoice.ChargeID
 	if s.usernameRegistry == nil {
 		s.refundUsernamePurchase(ctx, invoice, name, usernameUnavailableFn)
@@ -634,7 +686,7 @@ func (s *Service) fulfilUsernamePurchase(ctx context.Context, invoice domain.Bot
 	// well: such a name is never sold, even if the list changed between the
 	// invoice and the payment. A name this very charge already delivered (a
 	// replayed payment) is left alone.
-	if s.usernameNeverForSale(name) {
+	if s.reserved.Contains(name) || (!bot && domain.BotOnlyUsername(name)) || (bot && !s.canNameBot(ctx, invoice.PayerID, target)) {
 		if !s.usernameDeliveredBy(ctx, name, buyer, key) {
 			s.refundUsernamePurchase(ctx, invoice, name, usernameUnavailableFn)
 		}
@@ -688,6 +740,11 @@ func (s *Service) fulfilUsernamePurchase(ctx context.Context, invoice domain.Bot
 	s.invalidateUserCache(ctx, buyer.ID)
 	if !changed {
 		return // replayed payment: delivered before, nothing new to say
+	}
+	if bot {
+		s.notifyBotProfile(ctx, target)
+		s.sendServiceBotReply(ctx, domain.PremiumBotUserID, invoice.PayerID, botReply{Text: "Added @" + asset.Username + " to your bot. Change its order in BotFather → Edit Info."})
+		return
 	}
 	mu2 := s.serviceBotReplyLock(domain.PremiumBotUserID, buyer.ID)
 	mu2.Lock()
@@ -749,4 +806,40 @@ func (s *Service) refundUsernamePurchase(ctx context.Context, invoice domain.Bot
 		[]domain.MarkupButton{premiumCallbackButton("🔎 Try another", premiumCBUsernameFind)},
 		[]domain.MarkupButton{premiumCallbackButton("‹ Back to menu", premiumCBMain)},
 	)))
+}
+
+const numberPrice = domain.PremiumNumberPrice
+const numberPayload = domain.PremiumNumberPayload
+
+func (s *Service) sendNumberInvoice(ctx context.Context, userID int64) error {
+	payments := s.invoicePayments()
+	if s.fragmentWallet == nil || payments == nil {
+		return domain.ErrBotInvoiceInvalid
+	}
+	if s.serviceBotRecipientBlocked(ctx, domain.PremiumBotUserID, userID) {
+		return domain.ErrBotInvoiceInvalid
+	}
+	now := int(s.now().Unix())
+	title := "Anonymous +888 number"
+	description := "One random number for this server. It becomes your active sign-in alias and appears in Wallet. Your original login stays valid. No SMS or external calls."
+	invoice := domain.BotInvoice{
+		BotUserID: domain.PremiumBotUserID, ChatID: userID, Title: title, Description: description,
+		Amount: numberPrice, Currency: domain.PremiumCurrencyStars, Payload: numberPayload, Date: now,
+	}
+	media := &domain.MessageMedia{Kind: domain.MessageMediaKindInvoice, ProductInvoice: &domain.Invoice{
+		Title: title, Description: description, AmountStars: numberPrice, StartParam: invoice.Payload,
+	}}
+	if !media.ProductInvoice.Valid() {
+		return domain.ErrBotInvoiceInvalid
+	}
+	markup := premiumKeyboard([]domain.MarkupButton{{
+		Type:  domain.MarkupButtonBuy,
+		Text:  fmt.Sprintf("Pay %d %s", numberPrice, premiumStarsShort()),
+		Style: domain.MarkupButtonStyleSuccess,
+	}})
+	_, err := payments.CreateBotInvoiceMessage(ctx, invoice, domain.SendPrivateTextRequest{
+		SenderUserID: domain.PremiumBotUserID, RecipientUserID: userID, RandomID: s.botReplyRandomID(),
+		Media: media, ReplyMarkup: markup, Date: now,
+	})
+	return err
 }

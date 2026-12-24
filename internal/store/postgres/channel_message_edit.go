@@ -374,12 +374,16 @@ WHERE channel_id = $1 AND id = $2`, req.ChannelID, req.ID, mediaJSON); err != ni
 		}
 	}
 
+	discussion, err := s.mirrorPostEdit(ctx, tx, channel, msg, req.UserID)
+	if err != nil {
+		return domain.EditChannelMessageResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return domain.EditChannelMessageResult{}, fmt.Errorf("commit edit channel message: %w", err)
 	}
 	committed = true
 	recipients, _ := s.ListActiveChannelMemberIDs(ctx, req.UserID, req.ChannelID, 0)
-	return domain.EditChannelMessageResult{Channel: channel, Message: msg, Event: event, ServiceMessage: serviceMsg, ServiceEvent: serviceEvent, Recipients: recipients}, nil
+	return domain.EditChannelMessageResult{Discussion: discussion, Channel: channel, Message: msg, Event: event, ServiceMessage: serviceMsg, ServiceEvent: serviceEvent, Recipients: recipients}, nil
 }
 
 // applyRetentionPurgeChannelMessage turns msg into a real service message
@@ -738,10 +742,8 @@ func (s *ChannelStore) reconcileChannelEditMentionsTx(ctx context.Context, tx pg
 		}
 	}
 	if msg.ReplyTo != nil && msg.ReplyTo.MessageID > 0 {
-		if target, err := s.getChannelMessage(ctx, tx, channel.ID, msg.ReplyTo.MessageID); err == nil {
-			if author := target.ReplyMentionUserID(); author != 0 {
-				keep[author] = struct{}{}
-			}
+		if target, err := s.getChannelMessage(ctx, tx, channel.ID, msg.ReplyTo.MessageID); err == nil && target.SenderUserID != 0 {
+			keep[target.SenderUserID] = struct{}{}
 		}
 	}
 	rows, err := tx.Query(ctx, `

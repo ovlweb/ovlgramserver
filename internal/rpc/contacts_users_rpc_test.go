@@ -1422,7 +1422,7 @@ func firstPeerSettingsUpdate(t *testing.T, updates tg.UpdatesClass) *tg.UpdatePe
 	return settings
 }
 
-func TestContactsStatusesUsesOnlineSessionFallback(t *testing.T) {
+func TestContactsStatusesIgnoresBackgroundConnection(t *testing.T) {
 	ctx := context.Background()
 	alice := domain.User{ID: 1000000001, AccessHash: 11, FirstName: "Alice"}
 	bob := domain.User{ID: 1000000002, AccessHash: 22, FirstName: "Bob", Contact: true}
@@ -1444,8 +1444,8 @@ func TestContactsStatusesUsesOnlineSessionFallback(t *testing.T) {
 	if len(statuses) != 1 || statuses[0].UserID != bob.ID {
 		t.Fatalf("statuses = %+v, want bob only", statuses)
 	}
-	if status, ok := statuses[0].Status.(*tg.UserStatusOnline); !ok || status.Expires <= int(time.Now().Unix()) {
-		t.Fatalf("fallback status = %#v, want online from active session", statuses[0].Status)
+	if _, ok := statuses[0].Status.(*tg.UserStatusOnline); ok {
+ t.Fatalf("background session incorrectly shown online")
 	}
 }
 

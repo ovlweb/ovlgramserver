@@ -37,12 +37,19 @@ func tgGroupCall(call domain.GroupCall, viewerUserID int64, canManage bool, publ
 		Conference:         call.Conference(),
 		// can_start_video：TDesktop 不读；DrKLO 用它喂入会前 dummy self 行的
 		// video_joined。RTC 通话一律放行。
-		CanStartVideo:     true,
+		CanStartVideo:     !call.LiveStory() || canManage,
 		ID:                call.ID,
 		AccessHash:        call.AccessHash,
 		ParticipantsCount: call.ParticipantsCount,
 		UnmutedVideoLimit: groupCallUnmutedVideoLimit,
 		Version:           call.Version,
+	}
+	if call.LiveStory() {
+		out.MessagesEnabled = call.StoryMessagesEnabled
+		out.CanChangeMessagesEnabled = canManage
+		if call.StoryMessageMinStars > 0 {
+			out.SetSendPaidMessagesStars(call.StoryMessageMinStars)
+		}
 	}
 	if call.RtmpStream {
 		// RTMP 直播房间：观众经 broadcast 拉流。rtmp_stream 决定 TDesktop 打开

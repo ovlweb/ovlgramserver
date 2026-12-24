@@ -19,10 +19,7 @@ import (
 //     (channels.setEmojiStickers; that RPC only accepts the empty set today, so
 //     no chat has a pack yet and the exception is inert until it does).
 //
-// Bots are never Premium (domain.User.PremiumActiveAt) and Telegram lets a bot
-// send custom emoji only after buying a Fragment username, which this server
-// has no equivalent of, so bots are limited like everyone else. The built-in
-// system accounts (BotFather, @stickers, the service user, ...) are exempt.
+// System accounts and bots with an active collectible username can use pack emoji.
 //
 // The check runs on new content only: send, send media/album captions,
 // scheduled messages (checked when scheduled), edits, quick reply templates
@@ -60,12 +57,25 @@ func (r *Router) customEmojiSendPolicy(ctx context.Context, senderID int64, peer
 	if domain.IsSystemUserID(senderID) {
 		return unrestricted, nil
 	}
-	premium, err := r.senderPremium(ctx, senderID)
-	if err != nil {
-		return domain.CustomEmojiSendPolicy{}, err
-	}
-	if premium {
-		return unrestricted, nil
+	if r.deps.Users != nil && senderID != 0 {
+		u, err := r.deps.Users.Self(ctx, senderID)
+		if err != nil {
+			return domain.CustomEmojiSendPolicy{}, internalErr()
+		}
+		if u.PremiumActiveAt(r.clock.Now().Unix()) {
+			return unrestricted, nil
+		}
+		if u.Bot && r.deps.Usernames != nil {
+			names, err := r.deps.Usernames.PeerUsernames(ctx, domain.Peer{Type: domain.PeerTypeUser, ID: senderID})
+			if err != nil {
+				return domain.CustomEmojiSendPolicy{}, internalErr()
+			}
+			for _, name := range names {
+				if name.Active && name.Collectible() {
+					return unrestricted, nil
+				}
+			}
+		}
 	}
 	policy := domain.CustomEmojiSendPolicy{
 		FreeDocumentIDs: map[int64]bool{},

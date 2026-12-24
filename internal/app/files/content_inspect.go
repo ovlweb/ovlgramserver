@@ -502,7 +502,7 @@ func inspectContentDepth(src contentSource, depth int) inspection {
 	case fmt7z:
 		return withFormat(inspect7z(src, head), format)
 	case fmtRAR5:
-		return withFormat(inspectRAR5(head), format)
+		return withFormat(inspectRAR5(src, head), format)
 	case fmtRAR4:
 		return withFormat(inspectRAR4(head), format)
 	case fmtGzip:
@@ -694,7 +694,7 @@ func readVint(b []byte) (uint64, int, bool) {
 	return 0, 0, false
 }
 
-func inspectRAR5(head []byte) inspection {
+func inspectRAR5(src contentSource, head []byte) inspection {
 	p := head[8:]
 	if len(p) < 6 {
 		return invalid("rar5 header truncated")

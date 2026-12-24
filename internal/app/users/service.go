@@ -565,6 +565,16 @@ func (s *Service) SetVerified(ctx context.Context, userID int64, verified bool) 
 	return s.projectOne(ctx, userID, updated)
 }
 
+func (s *Service) SetFactChecker(ctx context.Context, id int64, enable bool) error {
+	store, ok := s.users.(interface {
+		SetFactChecker(context.Context, int64, bool) error
+	})
+	if !ok {
+		return ErrNotAuthorized
+	}
+	return store.SetFactChecker(ctx, id, enable)
+}
+
 // SetScamFake 设置/取消用户的 scam 与 fake 标记（bot 复用同一路径）。scam/fake
 // 是账号基础事实，所有 user 投影统一消费；写后刷新基础缓存以便投影即时可见。
 func (s *Service) SetScamFake(ctx context.Context, userID int64, scam, fake bool) (domain.User, error) {
@@ -849,7 +859,16 @@ func (s *Service) projectUsers(ctx context.Context, viewerUserID int64, users []
 	if s == nil || s.projector == nil {
 		return users, nil
 	}
-	return s.projector.ForViewer(ctx, viewerUserID, users)
+	out, err := s.projector.ForViewer(ctx, viewerUserID, users)
+	if err == nil {
+		for i := range out {
+			if out[i].ID == viewerUserID {
+				out[i], err = s.displaySelf(ctx, viewerUserID, out[i])
+				break
+			}
+		}
+	}
+	return out, err
 }
 
 func (s *Service) loadBaseUserByID(ctx context.Context, userID int64) (domain.User, bool, error) {
@@ -980,7 +999,28 @@ func (s *Service) projectOne(ctx context.Context, viewerUserID int64, user domai
 	if s == nil || s.projector == nil {
 		return user, nil
 	}
-	return s.projector.One(ctx, viewerUserID, user)
+	u, err := s.projector.One(ctx, viewerUserID, user)
+	if err != nil {
+		return domain.User{}, err
+	}
+	return s.displaySelf(ctx, viewerUserID, u)
+}
+
+func (s *Service) displaySelf(ctx context.Context, viewerUserID int64, u domain.User) (domain.User, error) {
+	if u.ID == viewerUserID && !u.Bot {
+		if a, ok := s.users.(interface {
+			DisplayNumber(context.Context, int64) (string, error)
+		}); ok {
+			n, e := a.DisplayNumber(ctx, u.ID)
+			if e != nil {
+				return domain.User{}, e
+			}
+			if n != "" {
+				u.Phone = n
+			}
+		}
+	}
+	return u, nil
 }
 
 func normalizeUsername(username string) string {
@@ -1011,4 +1051,13 @@ func validUsername(username string) bool {
 		}
 	}
 	return true
+}
+
+// InvalidateBotPresentation evicts negative photo lookups as well as the base
+// user before the first post-edit read, without waiting for database fanout.
+func (s *Service) InvalidateBotPresentation(ctx context.Context, id int64) {
+	s.InvalidateUsers(ctx, id)
+	if c, ok := s.photos.(interface{ InvalidateOwner(domain.PeerType, int64) }); ok {
+		c.InvalidateOwner(domain.PeerTypeUser, id)
+	}
 }

@@ -3013,7 +3013,6 @@ type TelegramLoginRequest struct {
 	ExpiresAt           pgtype.Timestamptz
 	ApprovedAt          pgtype.Timestamptz
 	DeclinedAt          pgtype.Timestamptz
-	Email               string
 }
 
 type TelesrvCollectiblePatternCorrectionEvent struct {

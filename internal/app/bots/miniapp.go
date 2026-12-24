@@ -37,13 +37,28 @@ func (s *Service) EnsureMenuBotApp(ctx context.Context, botUserID int64, button 
 	if button.Type != domain.BotMenuButtonWebView {
 		return domain.BotApp{}, 0, nil
 	}
+	shortName := defaultMainAppShortName
+	if botUserID == domain.PersonaliseBotUserID {
+		shortName = "personalise"
+	}
+	var photoID int64
+	var description string
+	if botUserID == domain.FragmentWalletBotUserID {
+		shortName = "wallet"
+		description = "Send server test credits and manage your gift collection."
+		if existing, found, err := s.bots.GetBotAppByShortName(ctx, botUserID, shortName); err == nil && found {
+			photoID = existing.PhotoID
+		}
+	}
 	app, version, err := s.UpsertBotApp(ctx, botUserID, domain.BotApp{
 		BotUserID:          botUserID,
-		ShortName:          defaultMainAppShortName,
+		ShortName:          shortName,
+		PhotoID:            photoID,
+		Description:        description,
 		Title:              button.Text,
 		URL:                button.URL,
 		Main:               true,
-		RequestWriteAccess: true,
+		RequestWriteAccess: !domain.IsChatMenuOnlyBot(botUserID),
 	})
 	if err != nil {
 		return domain.BotApp{}, 0, err
@@ -68,6 +83,20 @@ func (s *Service) EnsureMenuBotApp(ctx context.Context, botUserID int64, button 
 	return app, version, nil
 }
 
+func validBotWebAppURL(botUserID int64, raw string) bool {
+	if domain.LocalServiceApp(botUserID, raw) {
+		return true
+	}
+	if botUserID == domain.PersonaliseBotUserID {
+		return domain.PersonaliseURL(raw)
+	}
+	if botUserID == domain.FragmentWalletBotUserID {
+		_, ok := domain.FragmentWalletURL(raw)
+		return ok
+	}
+	return validHTTPSURL(raw)
+}
+
 func (s *Service) normalizeBotApp(ctx context.Context, botUserID int64, app domain.BotApp) (domain.BotApp, error) {
 	if s == nil || s.bots == nil || botUserID == 0 {
 		return domain.BotApp{}, domain.ErrBotAppInvalid
@@ -82,7 +111,7 @@ func (s *Service) normalizeBotApp(ctx context.Context, botUserID int64, app doma
 	}
 	if app.Title == "" || utf8.RuneCountInString(app.Title) > domain.MaxBotAppTitleLen ||
 		utf8.RuneCountInString(app.Description) > domain.MaxBotAppDescriptionLen ||
-		len(app.URL) > domain.MaxBotAppURLLen || !validHTTPSURL(app.URL) {
+		len(app.URL) > domain.MaxBotAppURLLen || !s.validMenuURL(botUserID, app.URL) {
 		return domain.BotApp{}, domain.ErrBotAppInvalid
 	}
 	if app.ID == 0 {

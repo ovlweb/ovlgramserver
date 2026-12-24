@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"telesrv/internal/clienttext"
 	"time"
 	"unicode/utf8"
 
@@ -274,12 +275,12 @@ type verifierOption struct {
 // respondAsVerifier generates and writes one @verifierbot reply. It is called from
 // OnPrivateMessage's goroutine, serialised per user by serviceBotReplyLock, on a
 // context detached from the user's already-answered RPC.
-func (s *Service) respondAsVerifier(userID int64, msg domain.Message) {
+func (s *Service) respondAsVerifier(userID int64, msg domain.Message, sessions ...domain.ClientSessionMetadata) {
 	mu := s.serviceBotReplyLock(domain.VerifierBotUserID, userID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(clienttext.With(context.Background(), sessions...), 30*time.Second)
 	defer cancel()
 	if allowed, retryAfter := s.allowVerifierDialog(ctx, userID); !allowed {
 		s.sendServiceBotReply(ctx, domain.VerifierBotUserID, userID, botReply{

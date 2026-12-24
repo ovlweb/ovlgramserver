@@ -363,10 +363,6 @@ func (fakeService) CreateBroadcast(_ context.Context, req admin.CreateBroadcastR
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }
 
-func (fakeService) SetBotInfo(_ context.Context, req admin.SetBotInfoRequest) (admin.CommandResult, error) {
-	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
-}
-
 func (fakeService) DeleteBot(_ context.Context, req admin.DeleteBotRequest) (admin.CommandResult, error) {
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }
@@ -380,10 +376,6 @@ func (fakeService) SetUserFlags(_ context.Context, req admin.SetUserFlagsRequest
 }
 
 func (fakeService) SetChannelFlags(_ context.Context, req admin.SetChannelFlagsRequest) (admin.CommandResult, error) {
-	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
-}
-
-func (fakeService) SetChannelFeedExcluded(_ context.Context, req admin.SetChannelFeedExcludedRequest) (admin.CommandResult, error) {
 	return admin.CommandResult{CommandID: req.CommandID, Status: "completed", DryRun: req.DryRun}, nil
 }
 

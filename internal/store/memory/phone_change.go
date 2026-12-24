@@ -28,12 +28,12 @@ func (s *PhoneChangeStore) ChangePhone(_ context.Context, req domain.PhoneChange
 		s.users.mu.Unlock()
 		return domain.PhoneChangeResult{}, domain.ErrUserNotFound
 	}
-	if u.Phone == req.Phone {
+	if u.Phone == req.Phone && (req.SignupEmail == "" || req.SignupEmail == u.SignupEmail) {
 		s.users.mu.Unlock()
 		return domain.PhoneChangeResult{User: u}, nil
 	}
 	for id, existing := range s.users.byID {
-		if id != req.UserID && existing.Phone == req.Phone {
+		if id != req.UserID && (existing.Phone == req.Phone || (req.SignupEmail != "" && req.SignupEmail == existing.SignupEmail)) {
 			s.users.mu.Unlock()
 			return domain.PhoneChangeResult{}, domain.ErrPhoneNumberOccupied
 		}

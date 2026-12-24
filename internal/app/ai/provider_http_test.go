@@ -249,3 +249,21 @@ func TestProviderStatusErrorDoesNotExposeResponseBody(t *testing.T) {
 		t.Fatalf("error leaked provider body: %q", err.Error())
 	}
 }
+
+func TestGeminiStreamDefaults(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models/gemini-flash-lite-latest:generateContent" || r.URL.RawQuery != "" || r.Header.Get("x-goog-api-key") != "test-key" {
+			t.Error("incorrect Gemini endpoint or authentication")
+		}
+		w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}`))
+	}))
+	defer server.Close()
+	p, err := NewProviderFromConfig(ProviderConfig{Kind: ProviderKindGemini, BaseURL: server.URL + "/v1beta/models/", APIKey: "test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := p.Compose(context.Background(), ProviderRequest{Purpose: ProviderPurposeTextGeneration, Request: domain.AIComposeRequest{Text: domain.AIComposeText{Text: "hello"}}})
+	if err != nil || out.Text != "OK" {
+		t.Fatal(err, out)
+	}
+}

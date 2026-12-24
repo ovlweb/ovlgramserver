@@ -177,10 +177,10 @@ func (r *Router) tgAttachMenuBot(ctx context.Context, item domain.BotAttachMenuB
 	out := tg.AttachMenuBot{
 		Inactive:                 item.Inactive || !state.Enabled,
 		HasSettings:              item.HasSettings,
-		RequestWriteAccess:       item.RequestWriteAccess,
+		RequestWriteAccess:       item.RequestWriteAccess && !state.WriteAllowed,
 		ShowInAttachMenu:         item.ShowInAttachMenu,
 		ShowInSideMenu:           item.ShowInSideMenu,
-		SideMenuDisclaimerNeeded: item.SideMenuDisclaimerNeeded,
+		SideMenuDisclaimerNeeded: item.SideMenuDisclaimerNeeded && !state.Enabled,
 		BotID:                    item.BotUserID,
 		ShortName:                label,
 		PeerTypes:                tgAttachMenuPeerTypes(item.PeerTypes),
@@ -301,7 +301,7 @@ func attachMenuBotsHash(userID int64, items []domain.BotAttachMenuBot, states ma
 	if len(items) == 0 {
 		return 0
 	}
-	parts := []string{"attach-menu", strconv.FormatInt(userID, 10)}
+	parts := []string{"attach-menu-v2", strconv.FormatInt(userID, 10)}
 	for _, item := range items {
 		state := states[item.BotUserID]
 		parts = append(parts,
@@ -326,4 +326,20 @@ func attachMenuBotsHash(userID int64, items []domain.BotAttachMenuBot, states ma
 		}
 	}
 	return stableBotAppInt64(parts...)
+}
+
+// Only project grants on viewer-specific reads. Push envelopes may be shared.
+func (r *Router) applyViewerMenuState(ctx context.Context, viewer int64, users []tg.UserClass) {
+	if viewer == 0 || r.deps.Bots == nil {
+		return
+	}
+	for _, v := range users {
+		u, ok := v.(*tg.User)
+		if !ok || u == nil || !u.Bot || !u.BotAttachMenu || domain.IsChatMenuOnlyBot(u.ID) {
+			continue
+		}
+		if st, found, err := r.deps.Bots.GetAttachMenuState(ctx, viewer, u.ID); err == nil {
+			u.SetAttachMenuEnabled(found && st.Enabled)
+		}
+	}
 }

@@ -431,7 +431,7 @@ func (s *ChannelStore) channelForViewerLocked(userID, channelID int64) (domain.C
 	}
 	channel, ok := s.channels[channelID]
 	if !ok || channel.Deleted {
-		return domain.Channel{}, domain.ChannelMember{}, false, missingChannelErr(channel, ok)
+		return domain.Channel{}, domain.ChannelMember{}, false, domain.ErrChannelInvalid
 	}
 	existing, found := s.members[channelID][userID]
 	if found && (existing.Status == domain.ChannelMemberBanned || existing.Status == domain.ChannelMemberKicked || existing.BannedRights.ViewMessages) {

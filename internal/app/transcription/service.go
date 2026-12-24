@@ -64,6 +64,7 @@ type FileSource interface {
 
 // Options configures the ASR backend (TELESRV_ASR_*).
 type Options struct {
+	Model, APIKey string
 	// URL is a whisper.cpp whisper-server base URL (POST {URL}/inference);
 	// empty disables transcription.
 	URL string
@@ -110,21 +111,22 @@ type flight struct {
 }
 
 type Service struct {
-	store       store.TranscriptionStore
-	files       FileSource
-	url         string
-	timeout     time.Duration
-	language    string
-	ffmpeg      string
-	maxDuration time.Duration
-	maxQueue    int
-	syncWait    time.Duration
-	slots       chan struct{}
-	client      *http.Client
-	log         *zap.Logger
-	requestMu   sync.Mutex
-	mu          sync.Mutex
-	inflight    map[int64]*flight
+	model, apiKey string
+	store         store.TranscriptionStore
+	files         FileSource
+	url           string
+	timeout       time.Duration
+	language      string
+	ffmpeg        string
+	maxDuration   time.Duration
+	maxQueue      int
+	syncWait      time.Duration
+	slots         chan struct{}
+	client        *http.Client
+	log           *zap.Logger
+	requestMu     sync.Mutex
+	mu            sync.Mutex
+	inflight      map[int64]*flight
 	// completed pushes updateTranscribedAudio after the background task writes the DB; it is
 	// injected by main after the router is created, to avoid the app layer depending on rpc
 	// in the reverse direction.
@@ -163,9 +165,9 @@ func NewService(st store.TranscriptionStore, files FileSource, opts Options, log
 		}
 	}
 	return &Service{
-		store:       st,
-		files:       files,
-		url:         url,
+		store: st,
+		files: files,
+		url:   url, model: opts.Model, apiKey: opts.APIKey,
 		timeout:     opts.Timeout,
 		language:    language,
 		ffmpeg:      ffmpeg,
@@ -173,7 +175,7 @@ func NewService(st store.TranscriptionStore, files FileSource, opts Options, log
 		maxQueue:    opts.MaxQueue,
 		syncWait:    opts.SyncWait,
 		slots:       make(chan struct{}, opts.Concurrency),
-		client:      &http.Client{},
+		client:      &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		log:         log,
 		inflight:    map[int64]*flight{},
 	}
@@ -484,12 +486,21 @@ func (s *Service) infer(ctx context.Context, audio []byte, filename string) (str
 	if _, err := part.Write(audio); err != nil {
 		return "", err
 	}
-	for _, field := range [][2]string{
+	fields := [][2]string{
 		{"response_format", "json"},
 		{"language", s.language},
 		{"temperature", "0.0"},
 		{"translate", "false"},
-	} {
+	}
+	endpoint := s.url + "/inference"
+	if s.model != "" {
+		endpoint = s.url
+		fields = [][2]string{{"model", s.model}, {"response_format", "json"}}
+		if s.language != "" && s.language != "auto" {
+			fields = append(fields, [2]string{"language", s.language})
+		}
+	}
+	for _, field := range fields {
 		if err := writer.WriteField(field[0], field[1]); err != nil {
 			return "", err
 		}
@@ -497,9 +508,12 @@ func (s *Service) infer(ctx context.Context, audio []byte, filename string) (str
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+"/inference", &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
 	if err != nil {
 		return "", err
+	}
+	if s.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+s.apiKey)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	resp, err := s.client.Do(req)

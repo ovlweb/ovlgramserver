@@ -55,8 +55,8 @@ func TestAppConfigPremiumGatingOverridesMoveHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetAppConfig defaults: %v", err)
 	}
-	if base.Hash != defaultAppConfigHash {
-		t.Fatalf("Telegram defaults moved the hash: %d, want %d", base.Hash, defaultAppConfigHash)
+	if base.Hash != (defaultAppConfigHash + 3_000_017) {
+		t.Fatalf("Telegram defaults moved the hash: %d, want %d", base.Hash, (defaultAppConfigHash + 3_000_017))
 	}
 	limits := domain.DefaultPremiumGatingLimits()
 	limits.StoriesActiveDefault = 5

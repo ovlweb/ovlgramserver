@@ -22,6 +22,7 @@ type GroupCallKind string
 const (
 	GroupCallKindChannel    GroupCallKind = "channel"
 	GroupCallKindConference GroupCallKind = "conference"
+	GroupCallKindLiveStory  GroupCallKind = "live_story"
 )
 
 // GroupCallInviteStatus is the durable state of a private conference invite.
@@ -47,14 +48,18 @@ var (
 
 // GroupCall 是一场群通话的权威态。
 type GroupCall struct {
-	ID            int64
-	AccessHash    int64
-	ChannelID     int64
-	CreatorUserID int64
-	Kind          GroupCallKind
-	State         GroupCallState
-	Title         string
-	JoinMuted     bool
+	ID                   int64
+	AccessHash           int64
+	ChannelID            int64
+	CreatorUserID        int64
+	StoryOwner           Peer
+	StoryID              int
+	StoryMessagesEnabled bool
+	StoryMessageMinStars int64
+	Kind                 GroupCallKind
+	State                GroupCallState
+	Title                string
+	JoinMuted            bool
 	// RtmpStream=true 表示这是 RTMP 直播房间（推流走外部 RTMP ingest，观众经
 	// broadcast 拉流），join 不建 SFU 连接、connection params 返回 stream JSON。
 	RtmpStream bool
@@ -86,6 +91,10 @@ type GroupCall struct {
 // Active 报告通话是否仍在进行。
 func (c GroupCall) Active() bool {
 	return c.State == GroupCallStateActive
+}
+
+func (c GroupCall) LiveStory() bool {
+	return c.Kind == GroupCallKindLiveStory
 }
 
 func (c GroupCall) Conference() bool {
@@ -236,3 +245,32 @@ type GroupCallChainBlockPage struct {
 	Blocks     []GroupCallChainBlock
 	NextOffset int
 }
+
+type LiveStoryComment struct {
+	ID           int
+	CallID       int64
+	SenderUserID int64
+	RandomID     int64
+	Date         int
+	Text         string
+	Entities     []MessageEntity
+	Stars        int64
+}
+
+type LiveStoryCommentResult struct {
+	Comment       LiveStoryComment
+	Duplicate     bool
+	SenderBalance int64
+	HostBalance   int64
+}
+
+type LiveStoryDonor struct {
+	UserID int64
+	Stars  int64
+	Top    bool
+}
+
+var (
+	ErrLiveStoryCommentsDisabled = errors.New("live story comments disabled")
+	ErrLiveStoryDonationRequired = errors.New("live story donation below the minimum")
+)

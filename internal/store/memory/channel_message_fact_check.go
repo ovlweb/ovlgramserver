@@ -8,7 +8,7 @@ import (
 )
 
 // EditFactCheck 写入或删除一条消息的事实核查标签。
-// 权限与频道消息编辑一致：作者本人或具备 edit_messages 权限的管理员。
+// Fact checking requires an account grant independent of channel rights.
 func (s *ChannelStore) EditFactCheck(_ context.Context, req domain.EditFactCheckRequest) (domain.EditFactCheckResult, error) {
 	if req.UserID == 0 || req.ChannelID == 0 || req.MessageID <= 0 {
 		return domain.EditFactCheckResult{}, domain.ErrChannelInvalid
@@ -19,7 +19,7 @@ func (s *ChannelStore) EditFactCheck(_ context.Context, req domain.EditFactCheck
 	if err != nil {
 		return domain.EditFactCheckResult{}, err
 	}
-	member := s.members[req.ChannelID][req.UserID]
+
 	if !channel.Broadcast {
 		return domain.EditFactCheckResult{}, domain.ErrChannelInvalid
 	}
@@ -28,7 +28,7 @@ func (s *ChannelStore) EditFactCheck(_ context.Context, req domain.EditFactCheck
 		return domain.EditFactCheckResult{}, domain.ErrMessageIDInvalid
 	}
 	msg := s.messages[req.ChannelID][idx]
-	if msg.SenderUserID != req.UserID && !canEditChannelMessage(member) {
+	if !s.factCheckers[req.UserID] {
 		return domain.EditFactCheckResult{}, domain.ErrFactCheckForbidden
 	}
 	var check *domain.FactCheck

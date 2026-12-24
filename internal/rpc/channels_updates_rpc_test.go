@@ -746,3 +746,18 @@ func TestProjectChannelMentionForViewer(t *testing.T) {
 		t.Fatalf("source event mutated: projection must copy, not alias")
 	}
 }
+
+func TestGroupReadReceiptCatchupAtCurrentPts(t *testing.T) {
+	diff := domain.ChannelDifference{Final: true, Pts: 9, Channel: domain.Channel{ID: 42, Megagroup: true, TopMessageID: 12}, Self: domain.ChannelMember{UserID: 123, Status: domain.ChannelMemberActive, ReadOutboxMaxID: 9}, Dialog: domain.ChannelDialog{UserID: 123, ChannelID: 42, ReadOutboxMaxID: 11}}
+	got, ok := tgChannelDifference(123, diff).(*tg.UpdatesChannelDifference)
+	if !ok || got.Pts != 9 || len(got.OtherUpdates) != 1 {
+		t.Fatal("missed read receipt on reconnect")
+	}
+	read, ok := got.OtherUpdates[0].(*tg.UpdateReadChannelOutbox)
+	if !ok || read.ChannelID != 42 || read.MaxID != 11 {
+		t.Fatalf("wrong read marker %+v", read)
+	}
+	if _, ok := tgChannelDifference(456, diff).(*tg.UpdatesChannelDifferenceEmpty); !ok {
+		t.Fatal("cross-account read marker")
+	}
+}

@@ -140,7 +140,7 @@ func TestManageStickerSetRejectsNonCreator(t *testing.T) {
 
 func TestValidateAdminStickerSetUploadPreconditions(t *testing.T) {
 	ctx := context.Background()
-	fullIDs := make([]int64, domain.MaxStickerSetItems)
+	fullIDs := make([]int64, domain.MaxEmojiSetItems)
 	for i := range fullIDs {
 		fullIDs[i] = int64(i + 1)
 	}

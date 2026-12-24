@@ -19,9 +19,13 @@ func (r *Router) starGiftTransferPaymentForm(ctx context.Context, userID int64, 
 	if err != nil {
 		return nil, err
 	}
+	price, label := target.TransferStars, "Collectible gift transfer"
+	if isLocalMoneyBot(to) {
+		price, label = 0, "Move to Money"
+	}
 	return &tg.PaymentsPaymentFormStarGift{FormID: starGiftLifecycleFormID("transfer", userID,
 		target.ID, target.Owner.Type, target.Owner.ID, to.Type, to.ID, target.TransferStars, target.CanTransferAt),
-		Invoice: tg.Invoice{Currency: "XTR", Prices: []tg.LabeledPrice{{Label: "Collectible gift transfer", Amount: target.TransferStars}}}}, nil
+		Invoice: tg.Invoice{Currency: "XTR", Prices: []tg.LabeledPrice{{Label: label, Amount: price}}}}, nil
 }
 
 func (r *Router) sendStarGiftTransferForm(ctx context.Context, userID, formID int64, inv *tg.InputInvoiceStarGiftTransfer) (tg.PaymentsPaymentResultClass, error) {
@@ -33,6 +37,13 @@ func (r *Router) sendStarGiftTransferForm(ctx context.Context, userID, formID in
 		target.ID, target.Owner.Type, target.Owner.ID, to.Type, to.ID, target.TransferStars, target.CanTransferAt)
 	if formID == 0 || formID != wantFormID {
 		return nil, starsFormAmountMismatchErr()
+	}
+	if isLocalMoneyBot(to) {
+		updates, err := r.depositMoneyGift(ctx, userID, target)
+		if err != nil {
+			return nil, err
+		}
+		return &tg.PaymentsPaymentResult{Updates: updates}, nil
 	}
 	if r.deps.Stars != nil {
 		if _, err := r.deps.Stars.GetBalance(ctx, userID); err != nil {
@@ -604,6 +615,32 @@ func (r *Router) onPaymentsUpdateStarGiftPrice(ctx context.Context, req *tg.Paym
 	return emptyGiftUpdates(r.clock.Now().Unix()), nil
 }
 
+func isLocalMoneyBot(to domain.Peer) bool {
+	return to.Type == domain.PeerTypeUser && to.ID == domain.FragmentWalletBotUserID
+}
+
+// A deposit adds the sender's own collectible to Money. The bot never takes ownership.
+func (r *Router) depositMoneyGift(ctx context.Context, userID int64, gift domain.SavedStarGift) (tg.UpdatesClass, error) {
+	store, ok := r.deps.TestWallet.(interface {
+		SetGiftInWallet(context.Context, int64, int64, bool) error
+	})
+	if !ok || gift.Owner != (domain.Peer{Type: domain.PeerTypeUser, ID: userID}) || gift.UniqueGiftID == 0 || !gift.LifecycleStatus.Live() {
+		return nil, starGiftInvalidErr()
+	}
+	w, err := r.localMoneyWallet(ctx)
+	if err != nil || w.Address == "" || !w.Activated {
+		return nil, starGiftInvalidErr()
+	}
+	if err = store.SetGiftInWallet(ctx, userID, gift.ID, true); err != nil {
+		return nil, starGiftInvalidErr()
+	}
+	state, err := r.localMoneyState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &tg.Updates{Date: int(r.clock.Now().Unix()), Updates: []tg.UpdateClass{&tg.UpdateWalletState{State: state}}}, nil
+}
+
 func (r *Router) onPaymentsTransferStarGift(ctx context.Context, req *tg.PaymentsTransferStarGiftRequest) (tg.UpdatesClass, error) {
 	if req == nil || r.deps.Gifts == nil {
 		return nil, starGiftInvalidErr()
@@ -622,6 +659,13 @@ func (r *Router) onPaymentsTransferStarGift(ctx context.Context, req *tg.Payment
 	to, err := r.checkedDomainPeerFromInputPeer(ctx, userID, req.ToID)
 	if err != nil {
 		return nil, err
+	}
+	if isLocalMoneyBot(to) {
+		gift, found, err := r.deps.Gifts.GetSaved(ctx, ref)
+		if err != nil || !found {
+			return nil, starGiftInvalidErr()
+		}
+		return r.depositMoneyGift(ctx, userID, gift)
 	}
 	if r.giftRecipientDeleted(ctx, userID, to) {
 		return nil, starGiftInvalidErr()

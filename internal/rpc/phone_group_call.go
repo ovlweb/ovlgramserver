@@ -43,7 +43,7 @@ type groupCallScope struct {
 }
 
 func (s *groupCallScope) canManage() bool {
-	if s.call.Conference() {
+	if s.call.Conference() || s.call.LiveStory() {
 		return s.userID != 0 && s.userID == s.call.CreatorUserID
 	}
 	return channelMemberIsAdmin(s.member)
@@ -91,6 +91,22 @@ func (r *Router) groupCallScopeFrom(ctx context.Context, in tg.InputGroupCallCla
 	default:
 		return nil, groupCallInvalidErr()
 	}
+	if call.LiveStory() {
+		if userID == call.CreatorUserID {
+			return &groupCallScope{userID: userID, call: call}, nil
+		}
+		if !call.Active() || r.deps.Stories == nil {
+			return nil, groupCallForbiddenErr()
+		}
+		allowed, err := r.liveStoryVisibleTo(ctx, userID, call.StoryOwner, call.StoryID, int(r.clock.Now().Unix()))
+		if err != nil {
+			return nil, internalErr()
+		}
+		if !allowed {
+			return nil, groupCallForbiddenErr()
+		}
+		return &groupCallScope{userID: userID, call: call}, nil
+	}
 	if call.Conference() {
 		if !allowBySlug {
 			allowed, err := r.conferenceCallCanAccess(ctx, call.ID, userID)
@@ -128,7 +144,7 @@ func (r *Router) groupCallJoinAsChannelID(scope *groupCallScope, joinAs tg.Input
 			return 0, nil
 		}
 	case *tg.InputPeerChannel:
-		if !scope.call.Conference() && v.ChannelID == scope.channel.ID && channelMemberIsAdmin(scope.member) {
+		if !scope.call.Conference() && !scope.call.LiveStory() && v.ChannelID == scope.channel.ID && channelMemberIsAdmin(scope.member) {
 			return v.ChannelID, nil
 		}
 	}
@@ -285,6 +301,12 @@ func (r *Router) onPhoneJoinGroupCall(ctx context.Context, req *tg.PhoneJoinGrou
 		r.log.Warn("group call join payload", zap.Error(err))
 		return nil, groupCallInvalidErr()
 	}
+	listener := scope.call.LiveStory() && scope.userID != scope.call.CreatorUserID
+	offer.RecordLiveStory = scope.call.LiveStory() && !listener
+	if listener {
+		offer.ListenOnly = true
+		offer.SsrcGroups = nil
+	}
 	// 房间上限（演示规模）：rejoin（已在会换 ssrc）不受限。
 	if max := r.cfg.GroupCallMaxParticipants; max > 0 && scope.call.ParticipantsCount >= max {
 		if p, found, _ := r.deps.GroupCalls.Participant(ctx, scope.call.ID, scope.userID); !found || p.Left {
@@ -307,14 +329,14 @@ func (r *Router) onPhoneJoinGroupCall(ctx context.Context, req *tg.PhoneJoinGrou
 	videoState := participantVideoState{
 		Endpoint:     endpoint,
 		SourceGroups: groupCallSsrcGroupsFromOffer(offer),
-		Active:       !req.VideoStopped && len(offer.SsrcGroups) > 0,
+		Active:       !listener && !req.VideoStopped && len(offer.SsrcGroups) > 0,
 	}
 	mut, err := r.deps.GroupCalls.Join(ctx, domain.JoinGroupCallRequest{
 		CallID:          scope.call.ID,
 		UserID:          scope.userID,
 		JoinAsChannelID: joinAsChannelID,
 		SSRC:            ssrc,
-		Muted:           req.Muted,
+		Muted:           listener || req.Muted,
 		IsAdmin:         scope.canManage(),
 		PublicKey:       publicKey,
 		JoinBlock:       joinBlock,
@@ -372,11 +394,7 @@ func (r *Router) onPhoneJoinGroupCall(ctx context.Context, req *tg.PhoneJoinGrou
 			Version:      mut.Call.Version,
 		}, []int64{scope.userID})
 	out.Updates = append(out.Updates, &tg.UpdateGroupCallConnection{Params: tg.DataJSON{Data: params}})
-	callUpdate := &tg.UpdateGroupCall{Call: tgGroupCall(mut.Call, scope.userID, scope.canManage(), r.cfg.PublicBaseURL)}
-	if channel.ID != 0 {
-		callUpdate.SetPeer(&tg.PeerChannel{ChannelID: channel.ID})
-	}
-	out.Updates = append(out.Updates, callUpdate)
+	out.Updates = append(out.Updates, groupCallUpdateFor(channel, mut.Call, scope.userID, scope.canManage(), r.cfg.PublicBaseURL))
 	if hasConferenceJoinBlock {
 		nextOffset := conferenceJoinBlock.Offset + 1
 		blocks := [][]byte{conferenceJoinBlock.Block}
@@ -393,6 +411,9 @@ func (r *Router) onPhoneLeaveGroupCall(ctx context.Context, req *tg.PhoneLeaveGr
 	scope, err := r.groupCallScopeFrom(ctx, req.Call)
 	if err != nil {
 		return nil, err
+	}
+	if scope.call.LiveStory() && scope.canManage() {
+		return r.onPhoneDiscardGroupCall(ctx, req.Call)
 	}
 	now := int(r.clock.Now().Unix())
 	mut, err := r.deps.GroupCalls.Leave(ctx, scope.call.ID, scope.userID, now)
@@ -432,6 +453,9 @@ func (r *Router) onPhoneDiscardGroupCall(ctx context.Context, in tg.InputGroupCa
 	call, activeBeforeDiscard, err := r.deps.GroupCalls.Discard(ctx, scope.call.ID, now)
 	if err != nil {
 		return nil, groupCallErr(err)
+	}
+	if call.LiveStory() {
+		return r.finishLiveStory(ctx, scope.userID, call, activeBeforeDiscard, now), nil
 	}
 	if r.deps.SFU != nil {
 		_ = r.deps.SFU.CloseRoom(ctx, call.ID)
@@ -497,7 +521,7 @@ func (r *Router) onPhoneGetGroupCall(ctx context.Context, req *tg.PhoneGetGroupC
 		userIDs = append(userIDs, p.UserID)
 	}
 	chats := []tg.ChatClass{}
-	if !scope.call.Conference() {
+	if !scope.call.Conference() && !scope.call.LiveStory() {
 		chats = append(chats, tgChannel(scope.userID, scope.channel, &scope.member))
 	}
 	// 定时通话：回填 viewer 自己的开播提醒订阅（客户端 reload 全量重建本地状态）。
@@ -533,7 +557,7 @@ func (r *Router) onPhoneGetGroupParticipants(ctx context.Context, req *tg.PhoneG
 	}
 	// 响应 version=当前值：客户端 version 跳号后据此重建本地状态并恢复增量应用。
 	chats := []tg.ChatClass{}
-	if !scope.call.Conference() {
+	if !scope.call.Conference() && !scope.call.LiveStory() {
 		chats = append(chats, tgChannel(scope.userID, scope.channel, &scope.member))
 	}
 	return &tg.PhoneGroupParticipants{
@@ -595,7 +619,10 @@ func (r *Router) onPhoneCheckGroupCall(ctx context.Context, req *tg.PhoneCheckGr
 
 func groupCallUpdateFor(channel domain.Channel, call domain.GroupCall, viewerUserID int64, canManage bool, publicBaseURL ...string) *tg.UpdateGroupCall {
 	update := &tg.UpdateGroupCall{Call: tgGroupCall(call, viewerUserID, canManage, publicBaseURL...)}
-	if channel.ID != 0 {
+	if call.LiveStory() {
+		update.LiveStory = true
+		update.SetPeer(tgPeer(call.StoryOwner))
+	} else if channel.ID != 0 {
 		update.SetPeer(&tg.PeerChannel{ChannelID: channel.ID})
 	}
 	return update

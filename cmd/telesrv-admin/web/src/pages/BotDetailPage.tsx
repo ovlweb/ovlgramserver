@@ -7,17 +7,27 @@ import { AvatarModal } from "../components/AvatarModal";
 import { BotAPIStats } from "../components/BotAPIStats";
 import { CopyBotTokenModal } from "../components/CopyBotTokenModal";
 import { StarsWalletPanel } from "../components/StarsWalletPanel";
-import { permissionStarsRead, useCan } from "../permissions";
+import { permissionStarsRead } from "../permissions";
 import { Alert, AuditTable, Badge, LoadingSurface, PageFrame, SectionHead, Summary } from "../components/ui";
 import { ScamFakeActions, ScamFakeBadges } from "../components/flags";
-import { BotInfoAction, ColorAction, EmojiStatusAction, UsernameAction } from "../components/attributes";
+import { ColorAction, EmojiStatusAction, ProfileNameAction, UsernameAction } from "../components/attributes";
 import { displayUsername, formatDate } from "../lib/format";
+import { permissionUsernamesManage, useCan } from "../permissions";
 import type { Navigate } from "../routing";
 import type { BotDetail } from "../types";
 
+function BotCopy({detail,id,load}:{detail:BotDetail,id:number,load:()=>void}){
+ const [about,setAbout]=useState(detail.About||""),[description,setDescription]=useState(detail.Description||"");
+ return <section className="section-block"><SectionHead title="About and description"/><div className="card-body" style={{display:"grid",gap:12}}>
+ <label>About · {about.length}/120<textarea rows={2} style={{width:"100%"}} value={about} maxLength={120} onChange={e=>setAbout(e.target.value)}/></label>
+ <label>What can this bot do? · {description.length}/512<textarea rows={5} style={{width:"100%"}} value={description} maxLength={512} onChange={e=>setDescription(e.target.value)}/></label>
+ <ActionButton path="/api/actions/set-account-profile" label="Save description" tone="primary" payload={()=>({user_id:id,bot_about:about,bot_description:description})} onDone={load}/></div></section>
+}
 type Tab = "profile" | "actions" | "stars";
 
 export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate }) {
+  const canManageUsernames = useCan(permissionUsernamesManage);
+  const [additionalUsername, setAdditionalUsername] = useState("");
   const [detail, setDetail] = useState<BotDetail | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,6 +52,7 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
   useEffect(() => {
     void load();
     setTab("profile");
+    setAdditionalUsername("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -141,16 +152,53 @@ export function BotDetailPage({ id, navigate }: { id: number; navigate: Navigate
             </section>
 
             <section className="section-block">
-              <SectionHead title={"Name & Description"} />
+              <SectionHead title={"Display Name"} />
               <div className="card-body">
-                <BotInfoAction id={bot.ID} name={bot.FirstName} about={detail.About} description={detail.Description} onDone={load} />
+                <ProfileNameAction id={bot.ID} path="/api/actions/set-account-profile" currentFirstName={bot.FirstName} currentLastName="" onDone={load} />
+              </div>
+            </section>
+
+            <BotCopy key={bot.ID} detail={detail} id={bot.ID} load={load}/>
+ <section className="section-block">
+              <SectionHead title={"Username"} />
+              <div className="card-body">
+                {bot.System ? <p>{displayUsername(bot.Username)}</p> : <UsernameAction idKey="user_id" id={bot.ID} path="/api/actions/set-account-username" current={bot.Username} onDone={load} />}
               </div>
             </section>
 
             <section className="section-block">
-              <SectionHead title={"Username"} />
+              <SectionHead title="Additional usernames" />
               <div className="card-body">
-                <UsernameAction idKey="user_id" id={bot.ID} path="/api/actions/set-account-username" current={bot.Username} onDone={load} />
+                {detail.AdditionalUsernames?.length > 0 && (
+                  <ul>
+                    {detail.AdditionalUsernames.map(({ Username, Active }) => (
+                      <li key={Username}>{displayUsername(Username)}{!Active && " (inactive)"}</li>
+                    ))}
+                  </ul>
+                )}
+                {canManageUsernames && (
+                  <div className="action-stack">
+                    <input
+                      aria-label="Additional username"
+                      placeholder="@username"
+                      value={additionalUsername}
+                      onChange={(event) => setAdditionalUsername(event.target.value)}
+                    />
+                    <ActionButton
+                      label="Add username"
+                      tone="neutral"
+                      disabled={!additionalUsername.trim()}
+                      path="/api/actions/mint-collectible-username"
+                      payload={() => ({
+                        username: additionalUsername.trim().replace(/^@/, ""),
+                        owner_user_id: String(bot.ID),
+                        currency: "XTR",
+                        amount: "0"
+                      })}
+                      onDone={load}
+                    />
+                  </div>
+                )}
               </div>
             </section>
 

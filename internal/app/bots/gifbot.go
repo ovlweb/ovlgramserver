@@ -15,25 +15,20 @@ import (
 // HandlesInlineBot reports whether botUserID is a built-in bot this service
 // answers messages.getInlineBotResults for synchronously
 // (rpc.ServiceBotInlineResults). Deliberately separate from HandlesBot (see
-// that interface's doc comment in internal/rpc/deps.go) -- @gif and @geo get
-// inline queries only, not private-message/callback dispatch.
+// that interface's doc comment in internal/rpc/deps.go) -- @gif gets inline
+// queries only, not private-message/callback dispatch.
 func (s *Service) HandlesInlineBot(botUserID int64) bool {
-	return s != nil && (botUserID == domain.GifBotUserID || botUserID == domain.VenueBotUserID)
+	return s != nil && botUserID == domain.GifBotUserID
 }
 
 // OnInlineQuery answers an inline query for one of the bots HandlesInlineBot
-// claims: @gif (onGifInlineQuery) or the @geo venue search
-// (onVenueInlineQuery, venuebot.go). geo is the client's location when the
-// query carried one.
-func (s *Service) OnInlineQuery(ctx context.Context, botUserID, userID int64, query, offset string, geo *domain.MessageGeoPoint) (domain.BotInlineResults, bool, error) {
+func (s *Service) OnInlineQuery(ctx context.Context, botUserID, userID int64, query, offset string) (domain.BotInlineResults, bool, error) {
 	if s == nil {
 		return domain.BotInlineResults{}, false, nil
 	}
 	switch botUserID {
 	case domain.GifBotUserID:
 		return s.onGifInlineQuery(ctx, query, offset)
-	case domain.VenueBotUserID:
-		return s.onVenueInlineQuery(ctx, userID, query, offset, geo)
 	}
 	return domain.BotInlineResults{}, false, nil
 }

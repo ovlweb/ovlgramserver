@@ -15,7 +15,7 @@ func TestWebViewInitDataValidatesWithMiniAppsVerifier(t *testing.T) {
 	profile := domain.BotProfile{BotUserID: domain.BotFatherUserID, TokenSecret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
 	user := domain.User{ID: 4242, FirstName: "Ann", LastName: "Lee", Username: "ann"}
 	now := time.Unix(1_800_000_000, 0)
-	raw, err := webViewURLWithInitData("https://me.example.org/miniapps/botfather/", "q1", profile, user, "bot_7", "android", now)
+	raw, err := webViewURLWithInitData("https://me.example.org/miniapps/botfather/", "q1", profile, user, "bot_7", "android", now, domain.ClientSessionMetadata{LangCode: "zh_Hant", SystemLangCode: "en"})
 	if err != nil {
 		t.Fatalf("webViewURLWithInitData: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestWebViewInitDataValidatesWithMiniAppsVerifier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ValidateInitData(%q): %v", data, err)
 	}
-	if got.User.ID != user.ID || got.StartParam != "bot_7" {
+	if got.User.LanguageCode != "zh-hant" || got.User.ID != user.ID || got.StartParam != "bot_7" {
 		t.Fatalf("launch = %+v", got)
 	}
 	if _, err := miniapps.ValidateInitData(data, "1250000017:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", now, time.Hour); err == nil {

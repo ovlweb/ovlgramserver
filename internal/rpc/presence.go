@@ -13,13 +13,11 @@ import (
 	"telesrv/internal/store"
 )
 
-const userOnlineTTL = 5 * time.Minute
+const userOnlineTTL = domain.UserOnlineTTL
 const presenceDialogFanoutCandidateLimit = 512
 
-// onlineNotifyRefreshInterval 是「每 RPC 上线广播」的去重间隔：同一 session 在此间隔内的在线续期
-// 不再向对端重复广播在线态。TDesktop 的在线 TTL 为 5min，客户端 account.updateStatus 周期为分钟级；
-// 普通 RPC 只需刷新内存水位，presence fan-out 以分钟级节流即可保持 UI 新鲜。
-const onlineNotifyRefreshInterval = 2 * time.Minute
+// Refresh online pushes before the next foreground lease expires.
+const onlineNotifyRefreshInterval = 45 * time.Second
 
 type presencePersistMode uint8
 
@@ -486,13 +484,7 @@ func (r *Router) userPresenceStatusForUser(u domain.User) domain.UserStatus {
 	if status, ok := r.presence.statusFor(userID, now); ok {
 		return status
 	}
-	if provider, ok := r.deps.Sessions.(OnlineUserProvider); ok && provider.IsUserOnline(userID) {
-		return domain.UserStatus{
-			Kind:      domain.UserStatusOnline,
-			Expires:   now + int(userOnlineTTL/time.Second),
-			WasOnline: now,
-		}
-	}
+	// A background connection alone does not imply foreground activity.
 	if u.LastSeenAt > 0 {
 		return domain.UserStatus{Kind: domain.UserStatusOffline, WasOnline: u.LastSeenAt}
 	}
@@ -587,6 +579,15 @@ func (r *Router) RunPresenceLastSeenBatch(ctx context.Context) {
 	r.lastSeenBatch.Run(ctx)
 }
 
+// A restored socket may fetch peer status, but it does not announce its owner.
+func (r *Router) restoredSession(ctx context.Context, id int64) {
+	if bot, known := r.userBotStatus(ctx, id); !known || bot {
+		return
+	}
+	r.seedFrozenPresence(ctx, id)
+	r.pushSessionOnlineAsync(ctx, id, domain.UserStatus{})
+}
+
 func (r *Router) pushSessionOnlineAsync(ctx context.Context, userID int64, status domain.UserStatus) {
 	pushCtx, cancel := r.presenceBackgroundContext(ctx, 10*time.Second)
 	go func() {
@@ -596,7 +597,9 @@ func (r *Router) pushSessionOnlineAsync(ctx context.Context, userID int64, statu
 				r.log.Error("push session online panicked", zap.Int64("user_id", userID), zap.Any("panic", rec))
 			}
 		}()
-		r.pushUserStatus(pushCtx, userID, status)
+		if status.Kind != domain.UserStatusUnknown {
+			r.pushUserStatus(pushCtx, userID, status)
+		}
 		r.pushOnlinePeerStatusesToCurrentSession(pushCtx, userID)
 	}()
 }
@@ -823,6 +826,7 @@ func (r *Router) tgUsers(users []domain.User) []tg.UserClass {
 // （DrKLO 靠 user.self 判定 Saved Messages；self=false 会污染账号缓存）。
 func (r *Router) tgUsersForViewer(viewerUserID int64, users []domain.User) []tg.UserClass {
 	out := tgUsersForViewer(viewerUserID, r.withUsersPresence(users))
+	r.completeBotUsers(context.Background(), viewerUserID, out)
 	r.withBotProfileFlagsForUsers(context.Background(), out)
 	r.applyPeerIdentitiesToPeerObjects(context.Background(), out, nil)
 	return out
@@ -863,7 +867,10 @@ func applyBotProfileFlags(out *tg.User, profile domain.BotProfile) {
 	if profile.HasMainApp {
 		out.SetBotHasMainApp(true)
 	}
-	if botProfileAttachMenu(profile) {
+	if domain.IsSystemUserID(out.ID) || domain.IsSystemUserID(profile.BotUserID) {
+		out.SetBotAttachMenu(false)
+		out.SetAttachMenuEnabled(false)
+	} else if botProfileAttachMenu(profile) {
 		out.SetBotAttachMenu(true)
 	}
 	if profile.JoinRequestQueries { // wave5-joinq

@@ -9,6 +9,7 @@ import { Alert } from "../components/ui";
 // get added afterward from the pack's own preview modal.
 export function CreateStickerSetModal({ kind, onClose, onCreated }: { kind: "stickers" | "emoji"; onClose: () => void; onCreated: () => void }) {
   const noun = kind === "emoji" ? "emoji" : "sticker";
+  const [importPack, setImportPack] = useState(false);
   const [title, setTitle] = useState("");
   const [shortName, setShortName] = useState("");
   const [emoji, setEmoji] = useState("");
@@ -18,11 +19,11 @@ export function CreateStickerSetModal({ kind, onClose, onCreated }: { kind: "sti
   const [error, setError] = useState("");
 
   async function submit() {
-    if (!title.trim() || !shortName.trim() || !emoji.trim() || !file) {
-      setError(`Title, short name, emoji and a first ${noun} file are required.`);
+    if (!file || (!importPack && (!title.trim() || !shortName.trim() || !emoji.trim()))) {
+      setError(importPack ? "Choose a pack ZIP to import." : `Title, short name, emoji and a first ${noun} file are required.`);
       return;
     }
-    if (!reason.trim()) {
+    if (!importPack && !reason.trim()) {
       setError("Please enter an operation reason");
       return;
     }
@@ -31,11 +32,12 @@ export function CreateStickerSetModal({ kind, onClose, onCreated }: { kind: "sti
     try {
       const form = new FormData();
       form.set("metadata", JSON.stringify({
-        command_id: "", reason: reason.trim(), confirm: true,
+        command_id: "", reason: reason.trim() || `Import ${noun} pack`, confirm: true,
         title: title.trim(), short_name: shortName.trim().toLowerCase(), kind, emoji: emoji.trim()
       }));
       form.set("file", file, file.name);
-      await api.createStickerSet(form);
+      const result = await api.createStickerSet(form);
+      if (result.status !== "completed") throw new Error(result.error || result.message);
       onCreated();
       onClose();
     } catch (err) {
@@ -56,24 +58,27 @@ export function CreateStickerSetModal({ kind, onClose, onCreated }: { kind: "sti
           <button className="icon-btn" type="button" onClick={onClose} disabled={busy} aria-label={"Close"}><X size={15} /></button>
         </div>
         <div className="command-body">
-          <div className="gift-fields-grid">
+          <button className="btn" type="button" disabled={busy} onClick={() => { setImportPack(!importPack); setFile(null); setError(""); }}>
+            {importPack ? "Create from individual files" : "Import a pack ZIP"}
+          </button>
+          {!importPack && <div className="gift-fields-grid">
             <label><span>{"Title"}</span><input value={title} maxLength={64} onChange={(event) => setTitle(event.target.value)} /></label>
             <label><span>{"Short name"}</span><input value={shortName} maxLength={32} onChange={(event) => setShortName(event.target.value)} placeholder={"lowercase_short_name"} /></label>
             <label><span>{"Emoji"}</span><input value={emoji} onChange={(event) => setEmoji(event.target.value)} placeholder={"e.g. 😀"} /></label>
-          </div>
+          </div>}
           <label className={`gift-file-picker ${file ? "has-file" : ""}`}>
-            <input type="file" accept=".tgs,.json,.webp,application/json,application/x-tgsticker,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
-            <span className="gift-file-copy"><span className="gift-field-label">{`First ${noun}`}</span><strong>{file ? file.name : "Choose a TGS, Lottie JSON, or WebP file"}</strong></span>
+            <input key={String(importPack)} type="file" accept={importPack ? ".zip,application/zip" : ".tgs,.json,.webp,application/json,application/x-tgsticker,image/webp"} onChange={(event) => setFile(event.target.files?.[0] ?? null)} />
+            <span className="gift-file-copy"><span className="gift-field-label">{importPack ? "Pack ZIP" : `First ${noun}`}</span><strong>{file ? file.name : importPack ? "Choose a ZIP with pack.json and the pack files" : "Choose a TGS, Lottie JSON, or WebP file"}</strong></span>
             <span className="gift-file-action">{file ? "Change file" : "Choose file"}</span>
           </label>
-          <label className="gift-reason-field"><span>{"Audit reason"}</span><input value={reason} placeholder={"Briefly describe why this gift is being imported"} onChange={(event) => setReason(event.target.value)} /></label>
+          <label className="gift-reason-field"><span>{"Audit reason"}</span><input value={reason} placeholder={importPack ? "Optional" : "Briefly describe why you are creating this pack"} onChange={(event) => setReason(event.target.value)} /></label>
           {error && <Alert>{error}</Alert>}
         </div>
         <div className="modal-actions">
           <button className="btn" type="button" onClick={onClose} disabled={busy}>{"Close"}</button>
           <button className="btn primary" type="button" onClick={submit} disabled={busy}>
             {busy ? <Loader2 className="spin" size={15} /> : <Upload size={15} />}
-            {`Create ${noun} pack`}
+            {importPack ? `Import ${noun} pack` : `Create ${noun} pack`}
           </button>
         </div>
       </section>

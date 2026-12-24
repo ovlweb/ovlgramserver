@@ -44,7 +44,7 @@ func (c *BatchCache) UsersForView(ctx context.Context, viewerUserID int64, ids [
 		if _, ok := missing[id]; ok {
 			continue
 		}
-		if u, ok := domain.SystemUserByID(id); ok {
+		if u, ok := domain.SystemUserByID(id); ok && (!u.Bot || c.users == nil || viewerUserID == 0) {
 			byID[id] = u
 			continue
 		}
@@ -69,7 +69,11 @@ func (c *BatchCache) UsersForView(ctx context.Context, viewerUserID int64, ids [
 			}
 			for _, id := range load {
 				if _, ok := found[id]; !ok {
-					missing[id] = struct{}{}
+					if system, ok := domain.SystemUserByID(id); ok {
+						byID[id] = system
+					} else {
+						missing[id] = struct{}{}
+					}
 				}
 			}
 		}

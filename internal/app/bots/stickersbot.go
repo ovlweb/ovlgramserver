@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"telesrv/internal/clienttext"
 	"time"
 	"unicode/utf8"
 
@@ -70,12 +71,12 @@ type stickersBotDraftItem struct {
 	Emoji              string `json:"emoji"`
 }
 
-func (s *Service) respondAsStickers(userID int64, msg domain.Message) {
+func (s *Service) respondAsStickers(userID int64, msg domain.Message, sessions ...domain.ClientSessionMetadata) {
 	mu := s.serviceBotReplyLock(domain.StickersBotUserID, userID)
 	mu.Lock()
 	defer mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(clienttext.With(context.Background(), sessions...), 30*time.Second)
 	defer cancel()
 	reply := s.handleStickers(ctx, userID, msg)
 	s.sendServiceBotReply(ctx, domain.StickersBotUserID, userID, reply)

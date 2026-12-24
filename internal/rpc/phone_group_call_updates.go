@@ -138,7 +138,7 @@ func (r *Router) pushConferenceGroupCallUpdate(ctx context.Context, call domain.
 func (r *Router) pushConferenceGroupCallUpdateTo(ctx context.Context, call domain.GroupCall, extraUserIDs []int64) {
 	recipients := r.conferenceCallRecipientsWith(ctx, call.ID, extraUserIDs)
 	for _, viewerID := range recipients {
-		update := &tg.UpdateGroupCall{Call: tgGroupCall(call, viewerID, viewerID == call.CreatorUserID, r.cfg.PublicBaseURL)}
+		update := groupCallUpdateFor(domain.Channel{}, call, viewerID, viewerID == call.CreatorUserID, r.cfg.PublicBaseURL)
 		r.pushUserMessage(ctx, viewerID, "conference call update",
 			r.groupCallUpdateContainer(ctx, viewerID, domain.Channel{}, update, []int64{call.CreatorUserID}))
 	}
@@ -184,6 +184,11 @@ func (r *Router) pushGroupCallServiceMessage(ctx context.Context, originUserID i
 // groupCallMutationFanout 是参与者维度变更后的统一扇出：participants 增量 +
 // call_not_empty 翻转时的 channel 维度刷新（Android banner 对 flag 依赖更重）。
 func (r *Router) groupCallMutationFanout(ctx context.Context, channel domain.Channel, mut domain.GroupCallMutation) domain.Channel {
+	if mut.Call.LiveStory() {
+		r.pushConferenceGroupCallParticipantsUpdate(ctx, mut.Call, []domain.GroupCallParticipant{mut.Participant})
+		r.pushConferenceGroupCallUpdate(ctx, mut.Call)
+		return domain.Channel{}
+	}
 	if mut.Call.Conference() {
 		r.pushConferenceGroupCallParticipantsUpdate(ctx, mut.Call, []domain.GroupCallParticipant{mut.Participant})
 		r.pushConferenceGroupCallUpdate(ctx, mut.Call)

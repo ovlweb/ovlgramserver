@@ -458,6 +458,10 @@ func TestBotAPIGetUpdatesReceivesPrivateBotMessage(t *testing.T) {
 		t.Fatalf("SendPrivateText: %v", err)
 	}
 	fixture.router.enqueueBotAPIPrivateMessageUpdate(fixture.ctx, res)
+	receipt, err := fixture.messages.GetOutboxReadDate(fixture.ctx, fixture.owner.ID, domain.OutboxReadDateRequest{OwnerUserID: fixture.owner.ID, Peer: domain.Peer{Type: domain.PeerTypeUser, ID: fixture.bot.ID}, ID: res.SenderMessage.ID})
+	if err != nil || receipt < 102 {
+		t.Fatalf("bot delivery missing read receipt: %d %v", receipt, err)
+	}
 
 	events, err := fixture.router.BotAPIUpdates(fixture.ctx, fixture.bot.ID, 0)
 	if err != nil {

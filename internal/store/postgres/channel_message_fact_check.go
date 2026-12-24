@@ -13,8 +13,7 @@ import (
 
 // EditFactCheck 写入或删除一条消息的事实核查标签。
 //
-// 权限与频道消息编辑一致：消息作者本人，或频道创作者/具备 edit_messages 权限的
-// 管理员。事实核查挂在消息行上，因此所有订阅者读到的是同一份结论。
+// Fact checking requires an account grant independent of channel rights.
 //
 // 写操作占用一个 channel pts 并产生一条 edit_message 事件，客户端据此在原消息
 // 上就地更新事实核查标签。
@@ -58,7 +57,7 @@ func (s *ChannelStore) EditFactCheck(ctx context.Context, req domain.EditFactChe
 			_ = tx.Rollback(ctx)
 		}
 	}()
-	channel, member, err := s.getChannelForMember(ctx, tx, req.UserID, req.ChannelID)
+	channel, _, err := s.getChannelForMember(ctx, tx, req.UserID, req.ChannelID)
 	if err != nil {
 		return domain.EditFactCheckResult{}, err
 	}
@@ -72,7 +71,8 @@ func (s *ChannelStore) EditFactCheck(ctx context.Context, req domain.EditFactChe
 	if msg.Deleted || msg.Action != nil {
 		return domain.EditFactCheckResult{}, domain.ErrMessageIDInvalid
 	}
-	if msg.SenderUserID != req.UserID && !canEditChannelMessage(member) {
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT fact_checker FROM users WHERE id=$1 AND deleted_at IS NULL FOR SHARE", req.UserID).Scan(&allowed); err != nil || !allowed {
 		return domain.EditFactCheckResult{}, domain.ErrFactCheckForbidden
 	}
 	if domain.FactChecksEqual(msg.FactCheck, check) {

@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:540px;background:#101722;color:#f1f6ff;font:16px/1.45 system-ui;padding:24px 16px}
+h1{font-size:25px;margin:10px 0}p{color:#b1c2db;font-size:14px;overflow-wrap:anywhere}video{width:100%;max-height:45vh;border-radius:17px;background:#060a10;margin-bottom:10px}
+button,a{display:block;text-align:center;text-decoration:none;border:0;color:white;background:#1874d2;border-radius:14px;font:600 16px system-ui;padding:14px;width:100%;margin:10px 0}
+#remove{background:transparent;color:#ff8798}a{background:#243750;color:#8fcaff}[hidden]{display:none}
+</style>
+<h1>Clip Check</h1>
+<p>Choose a video up to 64 MiB. Close and reopen this Mini App to check that it was saved on this device.</p>
+<video controls playsinline hidden></video>
+<p role="status" id="status">Looking for a saved clip…</p>
+<input type="file" accept="video/*" hidden>
+<button id="choose" disabled>Choose video</button>
+<a id="export" hidden>Export original</a>
+<button id="remove" hidden>Remove saved clip</button>
+<script>
+const find=q=>document.querySelector(q);
+const input=find('input'),video=find('video'),save=find('#export'),remove=find('#remove'),choose=find('#choose'),statusLine=find('#status');
+function show(file){
+  if(save.href)URL.revokeObjectURL(save.href);
+  video.hidden=save.hidden=remove.hidden=!file;
+  video.removeAttribute('src');save.removeAttribute('href');
+  if(!file){statusLine.textContent='No saved clip.';return}
+  video.src=save.href=URL.createObjectURL(file);
+  save.download=file.name||localStorage.getItem('filename')||'video.webm';
+  statusLine.textContent=save.download+' · '+(file.size/1048576).toFixed(2)+' MiB · Saved locally';
+}
+async function run(action){
+  remove.disabled=choose.disabled=true;
+  try{await action()}catch(error){statusLine.textContent=error.message}
+  finally{remove.disabled=choose.disabled=false}
+}
+choose.onclick=()=>input.click();
+input.onchange=()=>run(async()=>{
+  const file=input.files[0];input.value='';
+  if(!file)return;
+  if(!file.type.startsWith('video/')||file.size>64*1048576)throw Error('Choose a video up to 64 MiB.');
+  await OwpFiles.put('video',file);
+  localStorage.setItem('filename',file.name);
+  await OwpFiles.flush();
+  show(file);
+});
+remove.onclick=()=>run(async()=>{
+  await OwpFiles.remove('video');
+  localStorage.removeItem('filename');
+  await OwpFiles.flush();
+  show(null);
+});
+run(async()=>show(await OwpFiles.get('video')));
+</script>

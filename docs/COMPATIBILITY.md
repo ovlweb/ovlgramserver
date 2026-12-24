@@ -82,7 +82,6 @@ Methods clients can call that the server does not fully serve, highest priority 
 | P2 | `messages.inviteUsersToBot` | ❌ missing | 234+ | Invite users to a bot (NOT_IMPLEMENTED in gramsrv too). |
 | P2 | `messages.searchSentMedia` | ❌ missing | all | "Recent media" when attaching. |
 | P2 | `messages.sendPaidReaction` | 🟡 partial | all | Star reactions on channel posts (internal Stars); NOT_IMPLEMENTED only without the channel paid-reaction store. |
-| P2 | `messages.setShareTheme` | ❌ missing | 232+ | Saves the profile QR/share look picked in the iOS QR studio; iOS retries the 500 every 2 s until it is served. |
 | P2 | `payments.getPaymentForm` | 🟡 partial | all | Bot invoices in Stars; Stars top-up/gift open the server's crypto checkout page; card providers are out of scope. |
 | P2 | `payments.getResaleStarGiftsMerged` | ❌ missing | 235+ | Resale gifts across collections. |
 | P2 | `payments.sendStarsForm` | 🟡 partial | all | Pay a bot invoice in Stars. |
@@ -93,7 +92,7 @@ Methods clients can call that the server does not fully serve, highest priority 
 | P3 | `feed.translatePosts` | 🔵 static | 237+ | Answers TRANSLATIONS_DISABLED; needs the translation backend. |
 | P3 | `messages.checkHistoryImport` | ❌ missing | all | History import. |
 | P3 | `messages.checkHistoryImportPeer` | ❌ missing | all | History import. |
-| P3 | `messages.getShareThemeBackdrops` | 🔵 static | 232+ | Empty backdrop catalog (no server palettes); answering at all stops the iOS QR studio retrying a 500 every 2 s. |
+| P3 | `messages.getVoipModels` | ❌ missing | 235+ | Call quality models; an empty list is enough. |
 | P3 | `messages.initHistoryImport` | ❌ missing | all | Import chats from WhatsApp and others. |
 | P3 | `messages.sendScreenshotNotification` | ❌ missing | all | Screenshot notice in secret chats. |
 | P3 | `messages.startHistoryImport` | ❌ missing | all | History import. |
@@ -132,8 +131,10 @@ Methods clients can call that the server does not fully serve, highest priority 
 | — | `messages.getDocumentByHash` | ❌ missing | all |  |
 | — | `messages.getEmojiURL` | ❌ missing | all |  |
 | — | `messages.getPersonalChannelHistory` | ❌ missing | 226+ |  |
+| — | `messages.getShareThemeBackdrops` | ❌ missing | 232+ |  |
 | — | `messages.requestChatJoinWebView` | ❌ missing | 228+ |  |
 | — | `messages.setBotGuestChatResult` | ❌ missing | all |  |
+| — | `messages.setShareTheme` | ❌ missing | 232+ |  |
 | — | `messages.toggleSuggestedPostApproval` | 🟡 partial | all |  |
 | — | `payments.botCancelStarsSubscription` | ❌ missing | all |  |
 | — | `payments.clearSavedInfo` | ❌ missing | all |  |
@@ -773,7 +774,7 @@ Methods clients can call that the server does not fully serve, highest priority 
 | `messages.getSearchCounters` | ✅ works | all | `onMessagesGetSearchCounters` |  |
 | `messages.getSearchResultsCalendar` | ✅ works | all | `onMessagesGetSearchResultsCalendar` |  |
 | `messages.getSearchResultsPositions` | ✅ works | all | `onMessagesGetSearchResultsPositions` |  |
-| `messages.getShareThemeBackdrops` | 🔵 static | 232+ | — | Empty backdrop catalog (no server palettes); answering at all stops the iOS QR studio retrying a 500 every 2 s. |
+| `messages.getShareThemeBackdrops` | ❌ missing | 232+ | — |  |
 | `messages.getSplitRanges` | ⚪ not planned | all | — | Legacy history-split ranges, only meaningful with takeout. |
 | `messages.getSponsoredMessages` | ✅ works | all | `onMessagesGetSponsoredMessages` |  |
 | `messages.getStickerSet` | ✅ works | all | `onMessagesGetStickerSet` |  |
@@ -781,11 +782,11 @@ Methods clients can call that the server does not fully serve, highest priority 
 | `messages.getSuggestedDialogFilters` | 🔵 static | all | — |  |
 | `messages.getTopReactions` | ✅ works | all | `onMessagesGetTopReactions` |  |
 | `messages.getTranscriptionLangs` | ✅ works | 233+ | `onMessagesGetTranscriptionLangs` |  |
-| `messages.getTranscriptionModels` | ✅ works | 234+ | `onMessagesGetTranscriptionModels` | On-device speech models (tinyasr packs, tinylid, Silero VAD, tinypar) from upstream tinyasr (GPL-3.0), fetched by the server into blob storage; newest stored record per line for the client's library version, empty while none. |
+| `messages.getTranscriptionModels` | ✅ works | 234+ | `onMessagesGetTranscriptionModels` | On-device speech models list; always empty (no hosted models), which stops the clients' retries. Voice is transcribed server-side. |
 | `messages.getUnreadMentions` | ✅ works | all | `onMessagesGetUnreadMentions` |  |
 | `messages.getUnreadPollVotes` | ✅ works | all | `onMessagesGetUnreadPollVotes` |  |
 | `messages.getUnreadReactions` | ✅ works | all | `onMessagesGetUnreadReactions` |  |
-| `messages.getVoipModels` | ✅ works | 235+ | `onMessagesGetVoipModels` | Opus 1.6.1 DNN weights (DRED + deep PLC) bundled in the binary and seeded as a system document. |
+| `messages.getVoipModels` | ❌ missing | 235+ | — | Call quality models; an empty list is enough. |
 | `messages.getWebPage` | ✅ works | all | `onMessagesGetWebPage` |  |
 | `messages.getWebPagePreview` | ✅ works | all | `onMessagesGetWebPagePreview` |  |
 | `messages.getWidgetPublicData` | ✅ works | 233+ | `onMessagesGetWidgetPublicData` |  |
@@ -876,7 +877,7 @@ Methods clients can call that the server does not fully serve, highest priority 
 | `messages.setHistoryTTL` | ✅ works | all | `onMessagesSetHistoryTTL` |  |
 | `messages.setInlineBotResults` | ✅ works | all | `onMessagesSetInlineBotResults` |  |
 | `messages.setInlineGameScore` | ✅ works | all | `onMessagesSetInlineGameScore` |  |
-| `messages.setShareTheme` | ❌ missing | 232+ | — | Saves the profile QR/share look picked in the iOS QR studio; iOS retries the 500 every 2 s until it is served. |
+| `messages.setShareTheme` | ❌ missing | 232+ | — |  |
 | `messages.setTyping` | ✅ works | all | `onMessagesSetTyping` |  |
 | `messages.startBot` | ✅ works | all | `onMessagesStartBot` |  |
 | `messages.startHistoryImport` | ❌ missing | all | — | History import. |

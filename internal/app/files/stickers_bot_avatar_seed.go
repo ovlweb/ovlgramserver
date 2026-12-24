@@ -41,7 +41,7 @@ func (s *Service) SeedStickersBotAvatar(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	wrote := true
-	photo, ok, err := s.activateSeedBotAvatar(ctx, domain.StickersBotUserID, photoID)
+	photo, ok, err := s.setSeedBotAvatar(ctx, domain.StickersBotUserID, photoID, int(time.Now().Unix()))
 	if err != nil {
 		return false, err
 	}

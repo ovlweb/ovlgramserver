@@ -164,7 +164,7 @@ func TestChatBotStreamsByTypingDraftThenFinalMessage(t *testing.T) {
 	if ai.calls != 1 {
 		t.Fatalf("AI calls = %d, want 1", ai.calls)
 	}
-	if ai.req.UserID != owner.ID || !strings.Contains(ai.req.Text.Text, "hello") || !strings.Contains(ai.req.Instruction, "ChatBot") {
+	if ai.req.UserID != owner.ID || !strings.Contains(ai.req.Text.Text, "hello") || !strings.Contains(ai.req.Instruction, "Mildly") {
 		t.Fatalf("AI request = %#v", ai.req)
 	}
 	if len(hooks.drafts) < 2 {
